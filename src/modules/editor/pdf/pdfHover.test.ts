@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createReferenceHover, hoverPlacement } from "./pdfHover";
+import {
+  createReferenceHover,
+  hoverPlacement,
+  referenceScrollLeft,
+} from "./pdfHover";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -50,5 +54,24 @@ describe("PDF reference hover", () => {
     expect(hoverPlacement(500, 520, 600, 380)).toEqual({ y: 112, height: 380 });
     expect(hoverPlacement(200, 220, 450, 380)).toEqual({ y: 228, height: 214 });
     expect(hoverPlacement(50, 70, 120, 380)).toBeNull();
+  });
+});
+
+describe("horizontal reference placement", () => {
+  it("keeps a left-aligned equation or citation visible at normal and high zoom", () => {
+    expect(referenceScrollLeft(982, 560, 132)).toBe(102);
+    expect(referenceScrollLeft(1964, 560, 264)).toBe(234);
+  });
+
+  it("leaves space for a right-margin equation number", () => {
+    expect(referenceScrollLeft(982, 560, 850)).toBe(350);
+    expect(referenceScrollLeft(982, 840, 780)).toBe(71);
+  });
+
+  it("clamps to the page and keeps interior column anchors left aligned", () => {
+    expect(referenceScrollLeft(500, 560, 220)).toBe(0);
+    expect(referenceScrollLeft(982, 560, 0)).toBe(0);
+    expect(referenceScrollLeft(982, 560, 982)).toBe(422);
+    expect(referenceScrollLeft(982, 560, 410)).toBe(380);
   });
 });

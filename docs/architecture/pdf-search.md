@@ -12,10 +12,12 @@ across pages. Escape closes the field. Matches are highlighted and counted. Case
 and whole-word matching follow the interaction model reviewed in Pdfcraft.
 Search requires a PDF text layer; this implementation does not add OCR.
 
-The engine, worker and viewer CSS load only when a PDF is visible. Hidden tabs
-abort loading/rendering, remove the page canvases and destroy the worker. React
-retains the current page, query and find controls. Rendering is capped at four
-million canvas pixels per page. PDF scripting and annotation editing are not
+The engine, worker and viewer CSS load only when a PDF is visible. Hiding a
+tab detaches the viewer and cancels its UI callbacks immediately. If PDF.js
+is still initializing pages, it gets up to 150 ms to finish before the worker
+is destroyed. The next tab opens independently. React retains the current
+page, query and find controls. Rendering is capped at 4,194,304 canvas pixels
+per page. PDF scripting and annotation editing are not
 installed. External PDF links are disabled; the toolbar can reveal the original
 file in the OS file manager.
 
@@ -60,11 +62,13 @@ from reusing an earlier tab's cached bytes. The viewer retains its page and
 search state across reloads.
 
 A single click in the explorer opens each PDF in its own persistent tab.
+Opening the same path again activates that tab in the current workspace.
+
 The preview canvas has at most 8,388,608 pixels and a 4,096-pixel maximum
 edge. At high zoom or display density this can lower the effective pixel
 density while keeping the CSS dimensions and reference positions intact.
-Dismissing or replacing a preview releases its canvas.
-Opening the same path again activates that tab in the current workspace.
+Horizontal scrolling keeps left-aligned citations and right-margin equation
+numbers in view. Dismissing or replacing a preview releases its canvas.
 
 Hovering over an internal link, such as an equation number or citation, for
 300 ms opens a preview without navigating. The panel stays open while the

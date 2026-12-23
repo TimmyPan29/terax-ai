@@ -30,7 +30,7 @@ Compressed sizes sum the individual files at gzip level 9.
 | --- | ---: | ---: |
 | Main entry and preloads | 1,438,184 B | 482,040 B |
 | Settings entry and preloads | 1,212,933 B | 257,436 B |
-| All client scripts, including lazy chunks | 2,964,796 B | 2,961,422 B |
+| All client scripts, including lazy chunks | 2,964,796 B | 2,961,509 B |
 
 The main benefit is less work before first use. The total packaged JavaScript
 changes very little. These figures exclude fonts, CSS, WASM and native code.

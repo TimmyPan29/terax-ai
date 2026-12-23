@@ -9,6 +9,8 @@ import "@/modules/editor/pdf/pdf.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
+const PAGE_DRAIN_TIMEOUT_MS = 150;
+
 export type PdfFindOptions = {
   query: string;
   caseSensitive: boolean;
@@ -65,13 +67,28 @@ export async function createPdfSession(
       reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD,
     );
   let disposed = false;
-  const dispose = () => {
+  const release = () => {
     if (disposed) return;
     disposed = true;
     findController.setDocument(null as unknown as pdfjs.PDFDocumentProxy);
     viewer.setDocument(null as unknown as pdfjs.PDFDocumentProxy);
     linkService.setDocument(null);
     void task.destroy();
+  };
+  const dispose = () => {
+    // The abort signal detaches UI listeners immediately. PDF.js may still be
+    // fetching its first page or a restored page. Destroying its worker during
+    // that request rejects the viewer's initialization promise.
+    const pages: Promise<void> | null = viewer.pagesPromise;
+    if (!pages) return release();
+    // A detached viewer may never finish rendering. Bound its lifetime even
+    // when the file cannot finish loading.
+    const timeout = setTimeout(release, PAGE_DRAIN_TIMEOUT_MS);
+    const finish = () => {
+      clearTimeout(timeout);
+      release();
+    };
+    void pages.then(finish, finish);
   };
   signal.addEventListener("abort", dispose, { once: true });
   eventBus.on(

@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   getDocument: vi.fn(),
   destroy: vi.fn(async () => {}),
   viewerDocument: vi.fn(),
+  pendingPages: null as Promise<void> | null,
   findDocument: vi.fn(),
   events: [] as Array<{ name: string; data: unknown }>,
   options: {} as { abortSignal?: AbortSignal; annotationMode?: number },
@@ -33,6 +34,9 @@ vi.mock("pdfjs-dist/legacy/web/pdf_viewer.mjs", () => ({
   },
   PDFViewer: class {
     pagesCount = 3;
+    get pagesPromise() {
+      return mocks.pendingPages;
+    }
     currentPageNumber = 1;
     currentScale = 1;
     currentScaleValue = "";
@@ -46,6 +50,7 @@ import { createPdfSession } from "@/modules/editor/pdf/pdfSession";
 
 beforeEach(() => {
   mocks.getDocument.mockReset();
+  mocks.pendingPages = null;
   mocks.destroy.mockClear();
   mocks.viewerDocument.mockClear();
   mocks.findDocument.mockClear();
@@ -130,6 +135,41 @@ describe("PDF session lifecycle", () => {
     expect(mocks.destroy).toHaveBeenCalledOnce();
     expect(mocks.viewerDocument).toHaveBeenLastCalledWith(null);
   });
+
+  it.each(["settled", "stalled"] as const)(
+    "lets initial page requests settle before releasing the worker (%s)",
+    async (mode) => {
+      const abort = new AbortController();
+      let finish!: () => void;
+      mocks.pendingPages = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      mocks.getDocument.mockReturnValue({
+        promise: Promise.resolve({ numPages: 3 }),
+        destroy: mocks.destroy,
+      });
+      await createPdfSession(container, "paper.pdf", abort.signal, callbacks());
+      vi.useFakeTimers();
+      try {
+        abort.abort();
+        expect(mocks.destroy).not.toHaveBeenCalled();
+        if (mode === "settled") {
+          finish();
+          await mocks.pendingPages;
+        } else {
+          await vi.advanceTimersByTimeAsync(200);
+        }
+        expect(mocks.viewerDocument).toHaveBeenLastCalledWith(null);
+        expect(mocks.destroy).toHaveBeenCalledOnce();
+        finish();
+        await vi.runAllTimersAsync();
+        expect(mocks.destroy).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("cleans up a failed PDF load and retains local resource URLs", async () => {
     mocks.getDocument.mockReturnValue({

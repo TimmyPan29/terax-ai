@@ -15,7 +15,11 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { createReferenceHover, hoverPlacement } from "./pdfHover";
+import {
+  createReferenceHover,
+  hoverPlacement,
+  referenceScrollLeft,
+} from "./pdfHover";
 
 const button = "rounded px-2 py-1 text-xs hover:bg-accent disabled:opacity-40";
 
@@ -528,18 +532,10 @@ export default function PdfPane({
       preview.rendered.canvas.width;
     const viewWidth = scroll.clientWidth || previewWidth;
     const viewHeight = scroll.clientHeight || previewHeight - 32;
-    const targetX = preview.rendered.x;
-    // Sioyek / Skim horizontal framing: when the PDF destination anchor is near
-    // the left or right margin (typical for LaTeX \label / \eqref), center the
-    // page content horizontally so the full equation and its number are visible.
-    const isMarginAnchor =
-      cssCanvasWidth > 0 &&
-      (targetX <= cssCanvasWidth * 0.22 || targetX >= cssCanvasWidth * 0.78);
-    scroll.scrollLeft = Math.max(
-      0,
-      isMarginAnchor && cssCanvasWidth > viewWidth
-        ? Math.round((cssCanvasWidth - viewWidth) / 2)
-        : Math.round(targetX - 30),
+    scroll.scrollLeft = referenceScrollLeft(
+      cssCanvasWidth,
+      viewWidth,
+      preview.rendered.x,
     );
     // Sioyek vertical framing: leave ~28% vertical headroom above the anchor
     // so multi-line equations, integrals, and fractions above the baseline are not clipped.

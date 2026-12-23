@@ -45,3 +45,21 @@ export function hoverPlacement(
     height: panelHeight,
   };
 }
+
+// A margin target can be an equation number on the right or the start of a
+// citation on the left. Keep it in view even when the page is wider than the panel.
+export function referenceScrollLeft(
+  pageWidth: number,
+  panelWidth: number,
+  targetX: number,
+) {
+  const overflow = Math.max(0, pageWidth - panelWidth);
+  const inset = Math.min(30, panelWidth / 4);
+  let left = targetX - inset;
+  if (targetX <= pageWidth * 0.22) {
+    left = Math.min(overflow / 2, left);
+  } else if (targetX >= pageWidth * 0.78) {
+    left = Math.max(overflow / 2, targetX - panelWidth + 2 * inset);
+  }
+  return Math.round(Math.max(0, Math.min(overflow, left)));
+}
