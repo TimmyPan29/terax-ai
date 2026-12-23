@@ -104,9 +104,13 @@ jobs:
         with:
           tool: cargo-nextest,cargo-machete
 
-      - name: cargo check
+      - name: Check Rust targets and bundled CLI
         working-directory: src-tauri
-        run: cargo check --all-targets --locked
+        run: |
+          # Without the CLI, debug builds skip the sidecar copy used in releases.
+          node ../scripts/build-cli.mjs
+          cargo check --all-targets --locked
+          cmp "binaries/terax-cli-$(rustc --print host-tuple)" target/debug/terax-cli
 
       - name: cargo clippy
         working-directory: src-tauri

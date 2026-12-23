@@ -27,7 +27,8 @@ name = "terax_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# Resolve the sidecar destination on both Cargo 1.100 and earlier layouts.
+tauri-build = "2.7.6"
 serde_json = "1"
 
 [dependencies]
