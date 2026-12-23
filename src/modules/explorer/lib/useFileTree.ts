@@ -23,8 +23,6 @@ import { listenFsChanged, watchAdd, watchRemove } from "./watch";
 export type DirEntry = {
   name: string;
   kind: "file" | "dir" | "symlink";
-  size: number;
-  mtime: number;
   gitignored: boolean;
 };
 
@@ -79,8 +77,7 @@ function isUnder(key: string, root: string): boolean {
   return key === root || key.startsWith(root.endsWith("/") ? root : `${root}/`);
 }
 
-// mtime/size are ignored on purpose: the tree never renders them, so a watcher
-// refetch that only bumps mtime (saving a file) must not count as a change.
+// File saves that only bump mtime must not redraw the tree.
 function sameDirListing(a: DirEntry[], b: DirEntry[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -192,6 +189,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     }
     try {
       const entries = await invoke<DirEntry[]>("fs_read_dir", {
+        includeMetadata: false,
         path,
         showHidden: showHiddenRef.current,
         gitDecorations: gitDecorationsRef.current,

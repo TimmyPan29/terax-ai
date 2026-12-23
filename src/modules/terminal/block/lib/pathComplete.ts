@@ -1,15 +1,10 @@
 import { currentWorkspaceEnv } from "@/modules/workspace";
-import {
-  type Completion,
-  startCompletion,
-} from "@codemirror/autocomplete";
+import { type Completion, startCompletion } from "@codemirror/autocomplete";
 import { invoke } from "@tauri-apps/api/core";
 
 type DirEntry = {
   name: string;
   kind: "file" | "dir" | "symlink";
-  size: number;
-  mtime: number;
 };
 
 export type PathResult = { fromOffset: number; options: Completion[] };
@@ -41,6 +36,7 @@ export async function pathCompletions(
   let entries: DirEntry[];
   try {
     entries = await invoke<DirEntry[]>("fs_read_dir", {
+      includeMetadata: false,
       path: dir,
       showHidden: base.startsWith("."),
       workspace: currentWorkspaceEnv(),

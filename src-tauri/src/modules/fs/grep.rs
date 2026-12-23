@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
@@ -15,15 +15,6 @@ use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 const FILE_SIZE_CAP: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 200;
 const HARD_MAX_RESULTS: usize = 2000;
-
-/// Supersession counter for interactive content search. Each new interactive
-/// query bumps the generation; in-flight walks observe the change and quit,
-/// so fast typing stops superseded searches server-side instead of letting
-/// them run to completion.
-#[derive(Default)]
-pub struct ContentSearchState {
-    generation: AtomicU64,
-}
 
 #[derive(Serialize)]
 pub struct GrepHit {
@@ -173,7 +164,6 @@ fn search_tree(
     }
 }
 
-#[tauri::command]
 pub fn fs_grep(
     pattern: String,
     root: String,
@@ -215,9 +205,8 @@ pub fn fs_grep(
 
 /// Interactive content search for the command palette. Treats the query as a
 /// literal (smart-case), and self-cancels when a newer query arrives.
-#[tauri::command]
 pub fn fs_grep_interactive(
-    state: tauri::State<'_, ContentSearchState>,
+    cancel: &(dyn Fn() -> bool + Sync),
     pattern: String,
     root: String,
     max_results: Option<usize>,
@@ -226,7 +215,6 @@ pub fn fs_grep_interactive(
     if pattern.trim().is_empty() {
         return Err("empty pattern".into());
     }
-    let my_gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
 
     let workspace = WorkspaceEnv::from_option(workspace);
     let root_path = resolve_path(&root, &workspace);
@@ -243,9 +231,8 @@ pub fn fs_grep_interactive(
         .build(&escape_literal(&pattern))
         .map_err(|e| format!("bad pattern: {e}"))?;
 
-    let cancel = || state.generation.load(Ordering::SeqCst) != my_gen;
     Ok(search_tree(
-        &root_path, &root, &workspace, &matcher, &None, cap, &cancel,
+        &root_path, &root, &workspace, &matcher, &None, cap, cancel,
     ))
 }
 
@@ -261,7 +248,6 @@ pub struct GlobResponse {
     pub truncated: bool,
 }
 
-#[tauri::command]
 pub fn fs_glob(
     pattern: String,
     root: String,

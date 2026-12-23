@@ -20,9 +20,11 @@ pub enum EntryKind {
 pub struct DirEntry {
     pub name: String,
     pub kind: EntryKind,
-    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// Milliseconds since UNIX epoch; 0 if unavailable.
-    pub mtime: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<u64>,
     pub gitignored: bool,
 }
 
@@ -125,30 +127,39 @@ fn natural_cmp(a: &str, b: &str) -> Ordering {
     )
 }
 
-/// Lists immediate children of `path`. Dirs first, then files, each sorted
-/// with `natural_cmp` (numeric-aware, case-insensitive). Dot-prefixed entries
-/// (files and dirs) are hidden unless `show_hidden` is set. `git_decorations`
-/// opts into the per-entry `gitignored` flag; off by default so non-explorer
-/// callers pay nothing.
-#[tauri::command]
-pub async fn fs_read_dir(
-    path: String,
-    show_hidden: bool,
-    git_decorations: Option<bool>,
-    workspace: Option<WorkspaceEnv>,
-) -> Result<Vec<DirEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        read_dir_blocking(path, show_hidden, git_decorations, workspace)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+fn entry_info(
+    entry: &std::fs::DirEntry,
+    include_metadata: bool,
+) -> Option<(EntryKind, Option<std::fs::Metadata>)> {
+    if !include_metadata {
+        if let Ok(kind) = entry.file_type() {
+            if !kind.is_symlink() {
+                return Some((
+                    if kind.is_dir() {
+                        EntryKind::Dir
+                    } else {
+                        EntryKind::File
+                    },
+                    None,
+                ));
+            }
+        }
+    }
+    // Follow directory links for navigation, but keep dangling links visible.
+    let (kind, meta) = match std::fs::metadata(entry.path()) {
+        Ok(meta) if meta.is_dir() => (EntryKind::Dir, meta),
+        Ok(meta) => (EntryKind::File, meta),
+        Err(_) => (EntryKind::Symlink, entry.metadata().ok()?),
+    };
+    Some((kind, include_metadata.then_some(meta)))
 }
 
-fn read_dir_blocking(
+pub(super) fn read_dir_blocking(
     path: String,
     show_hidden: bool,
     git_decorations: Option<bool>,
     workspace: Option<WorkspaceEnv>,
+    include_metadata: bool,
 ) -> Result<Vec<DirEntry>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = resolve_path(&path, &workspace);
@@ -175,31 +186,15 @@ fn read_dir_blocking(
                 return None;
             }
 
-            // `metadata()` follows symlinks → it returns the target's stat in
-            // one syscall (file_type + size + mtime all derived from it). We
-            // fall back to `symlink_metadata` for broken symlinks so we don't
-            // silently drop them from the listing.
-            let (meta, was_symlink) = match std::fs::metadata(entry.path()) {
-                Ok(m) => (Some(m), false),
-                Err(_) => (entry.metadata().ok(), true),
-            };
-            let meta = meta?;
-
-            let kind = if was_symlink {
-                EntryKind::Symlink
-            } else if meta.is_dir() {
-                EntryKind::Dir
-            } else {
-                EntryKind::File
-            };
-
-            let size = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
+            let (kind, meta) = entry_info(&entry, include_metadata)?;
+            let size = meta.as_ref().map(std::fs::Metadata::len);
+            let mtime = meta.map(|m| {
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0)
+            });
 
             let gitignored = git_decorations && !git_visible.contains(&name);
             Some(DirEntry {
@@ -230,7 +225,6 @@ fn read_dir_blocking(
 ///
 /// Symlinks to directories are included (matches shell `cd` semantics).
 /// Hidden entries are filtered by dot-prefix only.
-#[tauri::command]
 pub fn list_subdirs(
     path: String,
     show_hidden: bool,
@@ -273,17 +267,46 @@ mod tests {
         std::fs::write(dir.path().join("file2"), b"12").unwrap();
         std::fs::write(dir.path().join(".hidden"), b"hidden").unwrap();
         let path = dir.path().to_string_lossy().into_owned();
-        let entries = read_dir_blocking(path.clone(), false, None, None).unwrap();
+        let entries = read_dir_blocking(path.clone(), false, None, None, true).unwrap();
         assert_eq!(
             entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             vec!["folder", "file2", "file10"]
         );
         assert!(matches!(entries[0].kind, EntryKind::Dir));
-        assert_eq!(entries[1].size, 2);
-        assert!(read_dir_blocking(path, true, None, None)
+        assert_eq!(entries[1].size, Some(2));
+        assert!(read_dir_blocking(path, true, None, None, true)
             .unwrap()
             .iter()
             .any(|e| e.name == ".hidden"));
+    }
+
+    #[test]
+    fn lightweight_listing_preserves_kinds_and_omits_unused_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        std::fs::write(dir.path().join("paper.pdf"), "data").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("folder", dir.path().join("link")).unwrap();
+            std::os::unix::fs::symlink("missing", dir.path().join("dangling")).unwrap();
+        }
+        let list = |metadata| {
+            read_dir_blocking(
+                dir.path().to_string_lossy().into_owned(),
+                false,
+                None,
+                None,
+                metadata,
+            )
+            .unwrap()
+        };
+        let mut expected = serde_json::to_value(list(true)).unwrap();
+        for item in expected.as_array_mut().unwrap() {
+            let fields = item.as_object_mut().unwrap();
+            assert!(fields.remove("size").is_some());
+            assert!(fields.remove("mtime").is_some());
+        }
+        assert_eq!(serde_json::to_value(list(false)).unwrap(), expected);
     }
 
     fn sorted(mut v: Vec<&str>) -> Vec<&str> {

@@ -48,8 +48,8 @@ const PRUNE_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-#[tauri::command]
 pub fn fs_search(
+    cancel: impl Fn() -> bool,
     root: String,
     query: String,
     limit: Option<usize>,
@@ -98,7 +98,7 @@ pub fn fs_search(
         })
         .build();
 
-    let mut entries = walker.flatten();
+    let mut entries = walker.flatten().take_while(|_| !cancel());
     let candidates = entries.by_ref().take(MAX_SCANNED).filter_map(|dent| {
         if dent.depth() == 0 {
             return None;
@@ -176,7 +176,6 @@ pub struct ListFilesResult {
     pub truncated: bool,
 }
 
-#[tauri::command]
 pub fn fs_list_files(
     root: String,
     limit: Option<usize>,

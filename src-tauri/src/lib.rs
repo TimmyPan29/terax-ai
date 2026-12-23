@@ -271,7 +271,7 @@ pub fn run() {
         .manage(fs::watch::FsWatchState::default())
         .manage(history::HistoryState::default())
         .manage(lsp::LspState::default())
-        .manage(fs::grep::ContentSearchState::default())
+        .manage(fs::commands::SearchState::default())
         .manage({
             let registry = workspace::WorkspaceRegistry::default();
             workspace::bootstrap_registry(&registry);
@@ -294,8 +294,8 @@ pub fn run() {
             pty::pty_has_foreground_job,
             pty::pty_shell_name,
             pty::pty_list_shells,
-            fs::tree::list_subdirs,
-            fs::tree::fs_read_dir,
+            fs::commands::list_subdirs,
+            fs::commands::fs_read_dir,
             fs::file::fs_read_file,
             fs::file::fs_write_file,
             fs::file::fs_stat,
@@ -315,11 +315,11 @@ pub fn run() {
             lsp::lsp_spawn,
             lsp::lsp_send,
             lsp::lsp_kill,
-            fs::search::fs_search,
-            fs::search::fs_list_files,
-            fs::grep::fs_grep,
-            fs::grep::fs_grep_interactive,
-            fs::grep::fs_glob,
+            fs::commands::fs_search,
+            fs::commands::fs_list_files,
+            fs::commands::fs_grep,
+            fs::commands::fs_grep_interactive,
+            fs::commands::fs_glob,
             git::commands::git_resolve_repo,
             git::commands::git_panel_snapshot,
             git::commands::git_status,

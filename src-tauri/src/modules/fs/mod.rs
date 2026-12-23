@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod file;
 pub mod grep;
 pub mod mutate;
