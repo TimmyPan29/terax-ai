@@ -1,26 +1,21 @@
 mod common;
 
 use common::{git_available, FsFixture, GitRepoFixture};
+use terax_lib::modules::fs::commands::fs_read_dir;
 use terax_lib::modules::fs::grep::{fs_glob, fs_grep};
 use terax_lib::modules::fs::search::{fs_list_files, fs_search};
-use terax_lib::modules::fs::commands::fs_read_dir;
 use terax_lib::modules::fs::tree::{list_subdirs, EntryKind};
 
 #[test]
 fn grep_finds_matches_and_returns_relative_paths() {
     let fx = FsFixture::new();
-    fx.write("src/main.rs", "fn main() {\n    println!(\"hello world\");\n}\n");
+    fx.write(
+        "src/main.rs",
+        "fn main() {\n    println!(\"hello world\");\n}\n",
+    );
     fx.write("src/lib.rs", "pub fn greet() {}\n");
 
-    let res = fs_grep(
-        "hello".into(),
-        fx.root_str(),
-        None,
-        None,
-        None,
-        None,
-    )
-    .expect("grep");
+    let res = fs_grep("hello".into(), fx.root_str(), None, None, None, None).expect("grep");
 
     assert_eq!(res.hits.len(), 1);
     let hit = &res.hits[0];
@@ -36,12 +31,11 @@ fn grep_case_insensitive_finds_mixed_case() {
     let fx = FsFixture::new();
     fx.write("a.txt", "Hello World\n");
 
-    let strict = fs_grep("hello".into(), fx.root_str(), None, Some(false), None, None)
-        .expect("grep");
+    let strict =
+        fs_grep("hello".into(), fx.root_str(), None, Some(false), None, None).expect("grep");
     assert!(strict.hits.is_empty());
 
-    let loose = fs_grep("hello".into(), fx.root_str(), None, Some(true), None, None)
-        .expect("grep");
+    let loose = fs_grep("hello".into(), fx.root_str(), None, Some(true), None, None).expect("grep");
     assert_eq!(loose.hits.len(), 1);
 }
 
@@ -72,8 +66,7 @@ fn grep_max_results_truncates() {
         fx.write(&format!("f{i}.txt"), "needle\n");
     }
 
-    let res = fs_grep("needle".into(), fx.root_str(), None, None, Some(3), None)
-        .expect("grep");
+    let res = fs_grep("needle".into(), fx.root_str(), None, None, Some(3), None).expect("grep");
 
     assert!(res.hits.len() <= 3);
     assert!(res.truncated);
@@ -106,8 +99,7 @@ fn grep_respects_ignore_file() {
     fx.write("ignored.txt", "secret\n");
     fx.write("visible.txt", "secret\n");
 
-    let res = fs_grep("secret".into(), fx.root_str(), None, None, None, None)
-        .expect("grep");
+    let res = fs_grep("secret".into(), fx.root_str(), None, None, None, None).expect("grep");
 
     let rels: Vec<&str> = res.hits.iter().map(|h| h.rel.as_str()).collect();
     assert!(rels.contains(&"visible.txt"));
@@ -164,7 +156,8 @@ fn search_substring_matches_filename() {
 fn search_is_case_insensitive() {
     let fx = FsFixture::new();
     fx.write("README.md", "");
-    let res = fs_search(|| false, fx.root_str(), "readme".into(), None, None, None).expect("search");
+    let res =
+        fs_search(|| false, fx.root_str(), "readme".into(), None, None, None).expect("search");
     assert_eq!(res.hits.len(), 1);
 }
 
@@ -251,7 +244,9 @@ fn read_dir_orders_dirs_before_files_then_alpha() {
     fx.write("file10.txt", "");
     fx.write("file2.txt", "");
 
-    let entries = tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None)).expect("read_dir");
+    let entries =
+        tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None, None))
+            .expect("read_dir");
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(
         names,
@@ -276,11 +271,15 @@ fn read_dir_hides_dotfiles_by_default() {
     fx.write(".secret", "");
     fx.write("visible.txt", "");
 
-    let hidden_off = tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None)).expect("read_dir");
+    let hidden_off =
+        tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None, None))
+            .expect("read_dir");
     let names: Vec<&str> = hidden_off.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, vec!["visible.txt"]);
 
-    let hidden_on = tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), true, None, None, None)).expect("read_dir");
+    let hidden_on =
+        tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), true, None, None, None, None))
+            .expect("read_dir");
     let names: Vec<&str> = hidden_on.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&".secret"));
 }
@@ -296,7 +295,15 @@ fn read_dir_flags_gitignored_entries_only_when_requested() {
     fx.write_file("ignored.txt", "");
     fx.write_file("build/out.o", "");
 
-    let entries = tauri::async_runtime::block_on(fs_read_dir(fx.repo_str(), false, Some(true), None, None)).expect("read_dir");
+    let entries = tauri::async_runtime::block_on(fs_read_dir(
+        fx.repo_str(),
+        false,
+        Some(true),
+        None,
+        None,
+        None,
+    ))
+    .expect("read_dir");
     let flag = |name: &str| {
         entries
             .iter()
@@ -308,7 +315,9 @@ fn read_dir_flags_gitignored_entries_only_when_requested() {
     assert!(flag("ignored.txt"));
     assert!(flag("build"));
 
-    let plain = tauri::async_runtime::block_on(fs_read_dir(fx.repo_str(), false, None, None, None)).expect("read_dir");
+    let plain =
+        tauri::async_runtime::block_on(fs_read_dir(fx.repo_str(), false, None, None, None, None))
+            .expect("read_dir");
     assert!(plain.iter().all(|e| !e.gitignored));
 }
 
@@ -318,7 +327,15 @@ fn read_dir_skips_gitignore_outside_a_repo() {
     fx.write(".gitignore", "ignored.txt\n");
     fx.write("ignored.txt", "");
     fx.write("kept.txt", "");
-    let entries = tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, Some(true), None, None)).expect("read_dir");
+    let entries = tauri::async_runtime::block_on(fs_read_dir(
+        fx.root_str(),
+        false,
+        Some(true),
+        None,
+        None,
+        None,
+    ))
+    .expect("read_dir");
     assert!(entries.iter().all(|e| !e.gitignored));
 }
 
@@ -327,7 +344,9 @@ fn read_dir_returns_size_for_files() {
     let fx = FsFixture::new();
     fx.write("known.txt", "abcdef");
 
-    let entries = tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None)).expect("read_dir");
+    let entries =
+        tauri::async_runtime::block_on(fs_read_dir(fx.root_str(), false, None, None, None, None))
+            .expect("read_dir");
     let entry = entries.iter().find(|e| e.name == "known.txt").unwrap();
     assert_eq!(entry.size, Some(6));
     assert!(matches!(entry.kind, EntryKind::File));

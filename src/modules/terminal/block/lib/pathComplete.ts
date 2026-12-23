@@ -10,6 +10,7 @@ type DirEntry = {
 export type PathResult = { fromOffset: number; options: Completion[] };
 
 function joinRel(cwd: string, rel: string): string {
+  if (!rel) return cwd;
   const base = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
   const clean = rel.replace(/\/$/, "");
   return clean ? `${base}/${clean}` : base;
@@ -17,7 +18,7 @@ function joinRel(cwd: string, rel: string): string {
 
 function resolveDir(dirPart: string, cwd: string): string | null {
   if (dirPart.startsWith("~")) return null; // home expansion not handled yet
-  if (dirPart.startsWith("/")) return dirPart || "/";
+  if (/^(?:[A-Za-z]:)?\//.test(dirPart)) return dirPart;
   return joinRel(cwd, dirPart);
 }
 
@@ -37,6 +38,7 @@ export async function pathCompletions(
   try {
     entries = await invoke<DirEntry[]>("fs_read_dir", {
       includeMetadata: false,
+      completionPrefix: base,
       path: dir,
       showHidden: base.startsWith("."),
       workspace: currentWorkspaceEnv(),
@@ -45,30 +47,21 @@ export async function pathCompletions(
     return null;
   }
 
-  const lower = base.toLowerCase();
-  const dirs: Completion[] = [];
-  const files: Completion[] = [];
-  for (const e of entries) {
-    if (lower && !e.name.toLowerCase().startsWith(lower)) continue;
-    const isDir = e.kind === "dir";
-    if (isDir) {
-      dirs.push({
-        label: `${e.name}/`,
-        type: "type",
-        apply: (view, _c, from, to) => {
-          const insert = `${e.name}/`;
-          view.dispatch({
-            changes: { from, to, insert },
-            selection: { anchor: from + insert.length },
-          });
-          startCompletion(view);
-        },
-      });
-    } else {
-      files.push({ label: e.name, type: "variable" });
-    }
-    if (dirs.length + files.length >= 200) break;
-  }
-
-  return { fromOffset: dirPart.length, options: [...dirs, ...files] };
+  // Native code already filters, sorts directories first and caps results.
+  const options = entries.map<Completion>((entry) => {
+    if (entry.kind !== "dir") return { label: entry.name, type: "variable" };
+    const insert = `${entry.name}/`;
+    return {
+      label: insert,
+      type: "type",
+      apply: (view, _completion, from, to) => {
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: { anchor: from + insert.length },
+        });
+        startCompletion(view);
+      },
+    };
+  });
+  return { fromOffset: dirPart.length, options };
 }

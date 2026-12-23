@@ -98,6 +98,7 @@ pub async fn fs_read_dir(
     git_decorations: Option<bool>,
     workspace: Option<WorkspaceEnv>,
     include_metadata: Option<bool>,
+    completion_prefix: Option<String>,
 ) -> Result<Vec<tree::DirEntry>, String> {
     blocking(move || {
         tree::read_dir_blocking(
@@ -106,6 +107,7 @@ pub async fn fs_read_dir(
             git_decorations,
             workspace,
             include_metadata.unwrap_or(true),
+            completion_prefix,
         )
     })
     .await

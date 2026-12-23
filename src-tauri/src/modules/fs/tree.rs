@@ -154,12 +154,39 @@ fn entry_info(
     Some((kind, include_metadata.then_some(meta)))
 }
 
+const MAX_PATH_COMPLETIONS: usize = 200;
+
+fn matches_prefix(name: &str, lower_prefix: &str) -> bool {
+    if lower_prefix.is_empty() {
+        return true;
+    }
+    if name.is_ascii() {
+        return name
+            .as_bytes()
+            .get(..lower_prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(lower_prefix.as_bytes()));
+    }
+    name.to_lowercase().starts_with(lower_prefix)
+}
+
+fn entry_order(a: &DirEntry, b: &DirEntry) -> Ordering {
+    let rank = |k: &EntryKind| match k {
+        EntryKind::Dir => 0,
+        EntryKind::Symlink => 1,
+        EntryKind::File => 2,
+    };
+    rank(&a.kind)
+        .cmp(&rank(&b.kind))
+        .then_with(|| natural_cmp(&a.name, &b.name))
+}
+
 pub(super) fn read_dir_blocking(
     path: String,
     show_hidden: bool,
     git_decorations: Option<bool>,
     workspace: Option<WorkspaceEnv>,
     include_metadata: bool,
+    completion_prefix: Option<String>,
 ) -> Result<Vec<DirEntry>, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let root = resolve_path(&path, &workspace);
@@ -177,47 +204,50 @@ pub(super) fn read_dir_blocking(
         HashSet::new()
     };
 
-    let mut entries: Vec<DirEntry> = read
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
+    let prefix = completion_prefix.map(|p| p.to_lowercase());
+    let listings = read.filter_map(Result::ok).filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
 
-            if name.starts_with('.') && !show_hidden {
-                return None;
-            }
+        if (name.starts_with('.') && !show_hidden)
+            || prefix.as_deref().is_some_and(|p| !matches_prefix(&name, p))
+        {
+            return None;
+        }
 
-            let (kind, meta) = entry_info(&entry, include_metadata)?;
-            let size = meta.as_ref().map(std::fs::Metadata::len);
-            let mtime = meta.map(|m| {
-                m.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0)
-            });
+        let (kind, meta) = entry_info(&entry, include_metadata)?;
+        let size = meta.as_ref().map(std::fs::Metadata::len);
+        let mtime = meta.map(|m| {
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        });
 
-            let gitignored = git_decorations && !git_visible.contains(&name);
-            Some(DirEntry {
-                name,
-                kind,
-                size,
-                mtime,
-                gitignored,
-            })
+        let gitignored = git_decorations && !git_visible.contains(&name);
+        Some(DirEntry {
+            name,
+            kind,
+            size,
+            mtime,
+            gitignored,
         })
-        .collect();
-
-    entries.sort_by(|a, b| {
-        let rank = |k: &EntryKind| match k {
-            EntryKind::Dir => 0,
-            EntryKind::Symlink => 1,
-            EntryKind::File => 2,
-        };
-        rank(&a.kind)
-            .cmp(&rank(&b.kind))
-            .then_with(|| natural_cmp(&a.name, &b.name))
     });
 
+    let mut entries = Vec::new();
+    for entry in listings {
+        entries.push(entry);
+        // Periodic stable pruning preserves tie order and bounds memory even
+        // for a blank completion prefix in a directory with millions of names.
+        if prefix.is_some() && entries.len() == 2 * MAX_PATH_COMPLETIONS {
+            entries.sort_by(entry_order);
+            entries.truncate(MAX_PATH_COMPLETIONS);
+        }
+    }
+    entries.sort_by(entry_order);
+    if prefix.is_some() {
+        entries.truncate(MAX_PATH_COMPLETIONS);
+    }
     Ok(entries)
 }
 
@@ -267,17 +297,54 @@ mod tests {
         std::fs::write(dir.path().join("file2"), b"12").unwrap();
         std::fs::write(dir.path().join(".hidden"), b"hidden").unwrap();
         let path = dir.path().to_string_lossy().into_owned();
-        let entries = read_dir_blocking(path.clone(), false, None, None, true).unwrap();
+        let entries = read_dir_blocking(path.clone(), false, None, None, true, None).unwrap();
         assert_eq!(
             entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             vec!["folder", "file2", "file10"]
         );
         assert!(matches!(entries[0].kind, EntryKind::Dir));
         assert_eq!(entries[1].size, Some(2));
-        assert!(read_dir_blocking(path, true, None, None, true)
+        assert!(read_dir_blocking(path, true, None, None, true, None)
             .unwrap()
             .iter()
             .any(|e| e.name == ".hidden"));
+    }
+
+    #[test]
+    fn path_completions_match_a_filtered_full_listing_even_after_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in (0..610).rev() {
+            std::fs::write(dir.path().join(format!("file{i}.txt")), "").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("file900")).unwrap();
+        for name in ["École", "別紙", ".hidden", "other"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let list = |prefix: Option<&str>| {
+            read_dir_blocking(
+                dir.path().to_string_lossy().into_owned(),
+                true,
+                None,
+                None,
+                false,
+                prefix.map(str::to_owned),
+            )
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect::<Vec<_>>()
+        };
+        let full = list(None);
+        assert_eq!(full.len(), 615);
+        for prefix in ["", "FiLe", "file1", "éC", "別", ".", "zzz"] {
+            let expected = full
+                .iter()
+                .filter(|name| name.to_lowercase().starts_with(&prefix.to_lowercase()))
+                .take(200)
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(list(Some(prefix)), expected);
+        }
     }
 
     #[test]
@@ -297,6 +364,7 @@ mod tests {
                 None,
                 None,
                 metadata,
+                None,
             )
             .unwrap()
         };
