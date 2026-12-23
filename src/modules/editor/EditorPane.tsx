@@ -18,12 +18,9 @@ import { Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { vim } from "@replit/codemirror-vim";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import {
   forwardRef,
-  lazy,
-  Suspense,
   memo,
   useCallback,
   useEffect,
@@ -65,8 +62,6 @@ import { type LanguageResult, resolveLanguage } from "./lib/languageResolver";
 import { FORCE_READ_LIMIT, useDocument } from "./lib/useDocument";
 import { useEditorThemeExt } from "./lib/useEditorThemeExt";
 import { initVimGlobals, vimHandlersExtension } from "./lib/vim";
-
-const PdfPane = lazy(() => import("@/modules/editor/pdf/PdfPane"));
 
 initVimGlobals();
 
@@ -143,7 +138,6 @@ export const EditorPane = memo(
         path,
         onDirtyChange,
       });
-    const [pdfSearchRequest, setPdfSearchRequest] = useState(0);
     const [previewBuffer, setPreviewBuffer] = useState<{
       document: typeof doc;
       content: string;
@@ -551,10 +545,6 @@ export const EditorPane = memo(
           });
         },
         openSearch: () => {
-          if (path.toLowerCase().endsWith(".pdf")) {
-            setPdfSearchRequest((value) => value + 1);
-            return;
-          }
           const view = cmRef.current?.view;
           if (view) openSearchPanel(view);
         },
@@ -616,30 +606,6 @@ export const EditorPane = memo(
         <div className="flex h-full items-center justify-center px-6 text-center text-xs text-destructive">
           {doc.message}
         </div>
-      );
-    }
-    if (path.toLowerCase().endsWith(".pdf")) {
-      const assetUrl = `${convertFileSrc(path)}?v=${assetCacheKey}-${reloadRevision}`;
-      return (
-        <Suspense
-          fallback={
-            <p className="p-4 text-xs text-muted-foreground">
-              Loading PDF viewer…
-            </p>
-          }
-        >
-          <PdfPane
-            key={path}
-            url={assetUrl}
-            visible={visible}
-            searchRequest={pdfSearchRequest}
-            onReload={() => {
-              setReloadRevision((r) => r + 1);
-              reloadRef.current();
-            }}
-            onReveal={() => void revealItemInDir(path).catch(console.error)}
-          />
-        </Suspense>
       );
     }
     if (doc.status === "binary" || doc.status === "toolarge") {

@@ -1,4 +1,4 @@
-import { isMarkdownPath } from "@/lib/utils";
+import { isMarkdownPath, isPdfPath } from "@/lib/utils";
 import type { MarkdownViewMode } from "@/modules/markdown/MarkdownViewToggle";
 import {
   type AgentInstanceCount,
@@ -231,7 +231,7 @@ export function planFileTabOpen(
   allocId: () => number,
 ): { tabs: Tab[]; tabId: number } {
   // PDFs keep their own reading position, even on a single explorer click.
-  if (pin || path.toLowerCase().endsWith(".pdf")) {
+  if (pin || isPdfPath(path)) {
     const existing = tabs.find(
       (tab) =>
         tab.kind === "editor" && tab.spaceId === spaceId && tab.path === path,

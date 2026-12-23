@@ -1,10 +1,15 @@
+import type { EditorPaneHandle } from "@/modules/editor/EditorPane";
 import { clearPdfSelectionOnBlankPointer } from "@/modules/editor/pdf/pdfSelection";
 import type { PdfSession } from "@/modules/editor/pdf/pdfSession";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
+  type Ref,
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -108,18 +113,24 @@ function findLinkAtEvent(
 }
 
 export default function PdfPane({
-  url,
+  ref,
+  path,
   visible,
-  searchRequest,
-  onReload,
-  onReveal,
 }: {
-  url: string;
+  ref: Ref<EditorPaneHandle>;
+  path: string;
   visible: boolean;
-  searchRequest: number;
-  onReload: () => void;
-  onReveal: () => void;
 }) {
+  const [assetUrl] = useState(
+    () => `${convertFileSrc(path)}?v=${crypto.randomUUID()}`,
+  );
+  const [reloadRevision, setReloadRevision] = useState(0);
+  const url = `${assetUrl}-${reloadRevision}`;
+  const onReload = useCallback(() => {
+    setReloadRevision((revision) => revision + 1);
+    return true;
+  }, []);
+  const onReveal = () => void revealItemInDir(path).catch(console.error);
   const passwordId = useId();
   const hostRef = useRef<HTMLDivElement>(null);
   const [portalHost] = useState(() => document.createElement("div"));
@@ -176,7 +187,10 @@ export default function PdfPane({
   useLayoutEffect(() => () => portalHost.remove(), [portalHost]);
 
   useEffect(() => {
-    if (!visible) setFocusMode(false);
+    if (!visible) {
+      setFocusMode(false);
+      setPreview(null);
+    }
   }, [visible]);
 
   useEffect(() => {
@@ -256,12 +270,6 @@ export default function PdfPane({
     };
   }, [url, visible]);
 
-  useLayoutEffect(() => {
-    if (searchRequest === 0) return;
-    setSearchOpen(true);
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, [searchRequest]);
   useLayoutEffect(() => {
     if (searchOpen && visible) {
       inputRef.current?.focus();
@@ -499,6 +507,14 @@ export default function PdfPane({
     };
   }, [visible, ready, previewWidth, previewHeight, loadReferencePreview]);
 
+  const previewCanvas = preview?.rendered?.canvas;
+  useEffect(() => {
+    if (!previewCanvas) return;
+    return () => {
+      previewCanvas.width = previewCanvas.height = 0;
+    };
+  }, [previewCanvas]);
+
   useLayoutEffect(() => {
     if (!preview?.rendered) return;
     const scroll = previewRef.current?.querySelector<HTMLDivElement>(
@@ -540,11 +556,38 @@ export default function PdfPane({
     loadReferencePreview(preview.hit, preview.x, preview.y, nextZoom);
   };
 
-  const openSearch = () => {
+  const openSearch = useCallback(() => {
     setSearchOpen(true);
     inputRef.current?.focus();
     inputRef.current?.select();
-  };
+  }, []);
+
+  useImperativeHandle(ref, () => {
+    const inline = { query: "", caseSensitive: false, wholeWords: false };
+    return {
+      openSearch,
+      focus: () => containerRef.current?.focus(),
+      getPath: () => path,
+      getSelection: () => null,
+      reload: onReload,
+      setQuery: (value) => {
+        inline.query = value;
+        session.current?.find(inline);
+      },
+      findNext: () => session.current?.find(inline, true),
+      findPrevious: () => session.current?.find(inline, true, true),
+      clearQuery: () => {
+        if (inline.query) session.current?.closeFind();
+        inline.query = "";
+      },
+      gotoLine: () => {},
+      undo: () => {},
+      redo: () => {},
+      triggerAiComplete: () => {},
+      triggerCodeComplete: () => {},
+    };
+  }, [path, openSearch, onReload]);
+
   const closeSearch = () => {
     setSearchOpen(false);
     session.current?.closeFind();

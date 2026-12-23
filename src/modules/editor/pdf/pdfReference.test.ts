@@ -132,7 +132,7 @@ describe("reference preview", () => {
     expect(render).not.toHaveBeenCalled();
   });
   it("cancels a render when the preview closes", async () => {
-    const { document, render } = fixture([0, { name: "Fit" }]);
+    const { document, render, canvas } = fixture([0, { name: "Fit" }]);
     const cancel = vi.fn();
     let finish = () => {};
     render.mockImplementation(() => ({
@@ -148,6 +148,14 @@ describe("reference preview", () => {
     finish();
     expect(await pending).toBeNull();
     expect(cancel).toHaveBeenCalledOnce();
+    expect(canvas.width * canvas.height).toBe(0);
+  });
+  it("skips page requests for an already dismissed preview", async () => {
+    const { document, calls } = fixture("cite.key");
+    const abort = new AbortController();
+    abort.abort();
+    await renderReference(document, 2, "link", abort.signal);
+    expect(calls.getPage).not.toHaveBeenCalled();
   });
   it("supersamples DOM canvases with HiDPI transform and column-fit scale", async () => {
     const style = { width: "", height: "", display: "" };
@@ -205,5 +213,16 @@ describe("reference preview", () => {
         transform: [2, 0, 0, 2, 0, 0],
       }),
     );
+
+    await renderReference(
+      document,
+      2,
+      { id: "eq-1", previewWidth: 720, zoom: 2.5 },
+      new AbortController().signal,
+    );
+    expect(style.width).toBe("2400px");
+    expect(style.height).toBe("3200px");
+    expect(canvas.width * canvas.height).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(canvas.width).toBeGreaterThanOrEqual(2400);
   });
 });

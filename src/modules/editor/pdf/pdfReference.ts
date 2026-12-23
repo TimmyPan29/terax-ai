@@ -96,7 +96,9 @@ export async function renderReference(
   targetSpec: PdfReferenceTarget,
   signal: AbortSignal,
 ) {
+  if (signal.aborted) return null;
   const source = await document.getPage(sourcePage);
+  if (signal.aborted) return null;
   const annotations = await source.getAnnotations();
   const id = typeof targetSpec === "string" ? targetSpec : targetSpec.id;
   const byId = id ? annotations.find((item) => item.id === id)?.dest : null;
@@ -157,13 +159,18 @@ export async function renderReference(
   );
   const viewport = page.getViewport({ scale: cssScale });
   const canvas = window.document.createElement("canvas");
-  // Supersample by devicePixelRatio (minimum 2x on DOM canvases) so LaTeX
-  // equations, subscripts, and vector glyphs render razor-sharp on Retina/HiDPI.
-  const dpr = canvas.style
-    ? Math.min(4, Math.max(2, window.devicePixelRatio || 1))
+  // Keep the CSS zoom and destination intact while bounding a bitmap to 32 MiB.
+  const requested = canvas.style
+    ? Math.max(2, window.devicePixelRatio || 1)
     : 1;
-  canvas.width = Math.ceil(viewport.width * dpr);
-  canvas.height = Math.ceil(viewport.height * dpr);
+  const dpr = Math.min(
+    requested,
+    4,
+    4096 / Math.max(viewport.width, viewport.height),
+    Math.sqrt((8 * 1024 * 1024) / (viewport.width * viewport.height)),
+  );
+  canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+  canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
   if (canvas.style) {
     canvas.style.width = `${Math.ceil(viewport.width)}px`;
     canvas.style.height = `${Math.ceil(viewport.height)}px`;
@@ -181,10 +188,16 @@ export async function renderReference(
   signal.addEventListener("abort", cancel, { once: true });
   try {
     await render.promise;
+  } catch (error) {
+    canvas.width = canvas.height = 0;
+    throw error;
   } finally {
     signal.removeEventListener("abort", cancel);
   }
-  if (signal.aborted) return null;
+  if (signal.aborted) {
+    canvas.width = canvas.height = 0;
+    return null;
+  }
   const kind = target[1]?.name;
   const y =
     kind === "XYZ"

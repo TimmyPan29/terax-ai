@@ -1,6 +1,6 @@
 export { AiDiffStack } from "./AiDiffStackLazy";
 export type { EditorPaneHandle } from "./EditorPane";
-export { EditorStack } from "./EditorStackLazy";
+export { EditorStack } from "./EditorStack";
 export { GitDiffStack } from "./GitDiffStackLazy";
 export {
   type DiagnosticCounts,

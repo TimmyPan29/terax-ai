@@ -1,8 +1,13 @@
-import { cn, isMarkdownPath } from "@/lib/utils";
-import { MarkdownViewToggle, type MarkdownViewMode } from "@/modules/markdown";
+import { cn, isMarkdownPath, isPdfPath } from "@/lib/utils";
+import { type MarkdownViewMode, MarkdownViewToggle } from "@/modules/markdown";
 import type { EditorTab, Tab } from "@/modules/tabs";
-import { useEffect, useRef } from "react";
-import { EditorPane, type EditorPaneHandle } from "./EditorPane";
+import { lazy, Suspense, useEffect, useRef } from "react";
+import type { EditorPaneHandle } from "./EditorPane";
+
+const EditorPane = lazy(() =>
+  import("./EditorPane").then((m) => ({ default: m.EditorPane })),
+);
+const PdfPane = lazy(() => import("@/modules/editor/pdf/PdfPane"));
 
 type Props = {
   tabs: Tab[];
@@ -113,19 +118,30 @@ export function EditorStack({
                 </div>
               )}
               <div className="min-h-0 flex-1">
-                <EditorPane
-                  ref={getRefCallback(t.id)}
-                  path={t.path}
-                  overrideLanguage={t.overrideLanguage}
-                  onDirtyChange={getDirtyCallback(t.id)}
-                  onClose={getCloseCallback(t.id)}
-                  markdownView={
-                    isMarkdownPath(t.path)
-                      ? (t.markdownView ?? "split")
-                      : undefined
-                  }
-                  visible={visible}
-                />
+                <Suspense fallback={null}>
+                  {isPdfPath(t.path) ? (
+                    <PdfPane
+                      key={t.path}
+                      ref={getRefCallback(t.id)}
+                      path={t.path}
+                      visible={visible}
+                    />
+                  ) : (
+                    <EditorPane
+                      ref={getRefCallback(t.id)}
+                      path={t.path}
+                      overrideLanguage={t.overrideLanguage}
+                      onDirtyChange={getDirtyCallback(t.id)}
+                      onClose={getCloseCallback(t.id)}
+                      markdownView={
+                        isMarkdownPath(t.path)
+                          ? (t.markdownView ?? "split")
+                          : undefined
+                      }
+                      visible={visible}
+                    />
+                  )}
+                </Suspense>
               </div>
             </div>
           </div>
