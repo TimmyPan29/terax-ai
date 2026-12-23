@@ -1,3 +1,7 @@
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::path::PathBuf;
+
 use ignore::WalkBuilder;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -6,7 +10,7 @@ use serde::Serialize;
 use super::to_canon;
 use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize)]
 pub struct SearchHit {
     /// Absolute path of the matched file.
     pub path: String,
@@ -20,7 +24,7 @@ pub struct SearchHit {
 #[derive(Serialize)]
 pub struct SearchResult {
     pub hits: Vec<SearchHit>,
-    /// True if the scan stopped early (entry budget or hit cap reached).
+    /// True if the scan stopped at the entry budget.
     pub truncated: bool,
 }
 
@@ -67,10 +71,12 @@ pub fn fs_search(
         return Err(format!("not a directory: {root}"));
     }
 
-    let mut cands: Vec<SearchHit> = Vec::new();
-    let mut scanned: usize = 0;
-    let mut truncated = false;
-
+    if cap == 0 {
+        return Ok(SearchResult {
+            hits: Vec::new(),
+            truncated: false,
+        });
+    }
     let walker = WalkBuilder::new(&root_path)
         .hidden(!show_hidden)
         .git_ignore(true)
@@ -92,59 +98,76 @@ pub fn fs_search(
         })
         .build();
 
-    for dent in walker.flatten() {
-        scanned += 1;
-        if scanned > MAX_SCANNED {
-            truncated = true;
-            break;
+    let mut entries = walker.flatten();
+    let candidates = entries.by_ref().take(MAX_SCANNED).filter_map(|dent| {
+        if dent.depth() == 0 {
+            return None;
         }
-        let path = dent.path();
-        if path == root_path {
-            continue;
-        }
-        let rel = match path.strip_prefix(&root_path) {
-            Ok(r) => to_canon(r),
-            Err(_) => continue,
-        };
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let is_dir = dent.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        cands.push(SearchHit {
-            path: display_path(path, &root_path, &root, &workspace),
-            rel,
-            name,
-            is_dir,
-        });
-    }
-
-    let hits = rank_fuzzy(cands, q, cap);
-    Ok(SearchResult { hits, truncated })
+        let rel = to_canon(dent.path().strip_prefix(&root_path).ok()?);
+        let is_dir = dent.file_type().is_some_and(|kind| kind.is_dir());
+        Some((rel, dent.into_path(), is_dir))
+    });
+    let hits = rank_fuzzy(candidates, q, cap)
+        .into_iter()
+        .map(|item| SearchHit {
+            path: display_path(&item.path, &root_path, &root, &workspace),
+            name: item
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            rel: item.rel,
+            is_dir: item.is_dir,
+        })
+        .collect();
+    Ok(SearchResult {
+        hits,
+        truncated: entries.next().is_some(),
+    })
 }
 
-/// Fuzzy-rank candidates against the query (path-aware, smart-case), keeping
-/// the top `cap`. Ties break toward shorter relative paths.
-fn rank_fuzzy(cands: Vec<SearchHit>, query: &str, cap: usize) -> Vec<SearchHit> {
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct RankedPath {
+    // The heap root is the worst match. Walk order preserves stable ties.
+    rank: (Reverse<u32>, usize, usize),
+    rel: String,
+    path: PathBuf,
+    is_dir: bool,
+}
+
+fn rank_fuzzy(
+    candidates: impl IntoIterator<Item = (String, PathBuf, bool)>,
+    query: &str,
+    cap: usize,
+) -> Vec<RankedPath> {
+    if cap == 0 {
+        return Vec::new();
+    }
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
     let mut buf = Vec::new();
-
-    let mut scored = Vec::with_capacity(cands.len());
-    for (i, c) in cands.iter().enumerate() {
-        if let Some(s) = pattern.score(Utf32Str::new(&c.rel, &mut buf), &mut matcher) {
-            scored.push((s, i));
+    let mut best = BinaryHeap::<RankedPath>::with_capacity(cap);
+    for (index, (rel, path, is_dir)) in candidates.into_iter().enumerate() {
+        let Some(score) = pattern.score(Utf32Str::new(&rel, &mut buf), &mut matcher) else {
+            continue;
+        };
+        let rank = (Reverse(score), rel.len(), index);
+        let item = RankedPath {
+            rank,
+            rel,
+            path,
+            is_dir,
+        };
+        if best.len() < cap {
+            best.push(item);
+        } else if let Some(mut worst) = best.peek_mut() {
+            if rank < worst.rank {
+                *worst = item;
+            }
         }
     }
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| cands[a.1].rel.len().cmp(&cands[b.1].rel.len()))
-    });
-    scored
-        .into_iter()
-        .take(cap)
-        .map(|(_, i)| cands[i].clone())
-        .collect()
+    best.into_sorted_vec()
 }
 
 #[derive(Serialize)]
@@ -224,7 +247,7 @@ pub fn fs_list_files(
         }
     }
 
-    files.sort_by_key(|a| a.to_lowercase());
+    files.sort_by_cached_key(|a| a.to_lowercase());
     Ok(ListFilesResult { files, truncated })
 }
 
@@ -253,12 +276,38 @@ fn display_path(
 mod tests {
     use super::*;
 
-    fn hit(rel: &str) -> SearchHit {
-        SearchHit {
-            path: rel.to_string(),
-            rel: rel.to_string(),
-            name: rel.rsplit('/').next().unwrap_or(rel).to_string(),
-            is_dir: false,
+    fn hit(rel: &str) -> (String, PathBuf, bool) {
+        (rel.to_string(), PathBuf::from(rel), false)
+    }
+
+    #[test]
+    fn bounded_ranking_matches_stable_full_sort() {
+        let paths = (0..600)
+            .map(|i| format!("src/{}/file{idx:03}.rs", "子".repeat(i % 7), idx = 599 - i))
+            .collect::<Vec<_>>();
+        for query in ["file", "src", "子", "F", "f1", "none"] {
+            let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+            let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+            let mut buf = Vec::new();
+            let mut expected = paths
+                .iter()
+                .filter_map(|rel| {
+                    let score = pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher)?;
+                    Some((Reverse(score), rel.len(), rel.as_str()))
+                })
+                .collect::<Vec<_>>();
+            expected.sort_by_key(|&(score, len, _)| (score, len));
+            for cap in [0, 1, 8, 200, 1000] {
+                let out = rank_fuzzy(paths.iter().map(|s| hit(s)), query, cap);
+                assert_eq!(
+                    out.iter().map(|item| item.rel.as_str()).collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .take(cap)
+                        .map(|item| item.2)
+                        .collect::<Vec<_>>()
+                );
+            }
         }
     }
 

@@ -98,6 +98,11 @@ fn search_tree(
         let root_display = root_display.to_string();
         let workspace = workspace.clone();
 
+        let mut searcher = SearcherBuilder::new()
+            .binary_detection(BinaryDetection::quit(b'\x00'))
+            .line_number(true)
+            .build();
+
         Box::new(move |dent_res| {
             if truncated.load(Ordering::Relaxed) || cancel() {
                 return WalkState::Quit;
@@ -127,28 +132,27 @@ fn search_tree(
 
             scanned.fetch_add(1, Ordering::Relaxed);
 
-            let abs = display_path(path, &root_path, &root_display, &workspace);
-            let rel_clone = rel.clone();
-            let mut searcher = SearcherBuilder::new()
-                .binary_detection(BinaryDetection::quit(b'\x00'))
-                .line_number(true)
-                .build();
-
+            let mut abs = None;
             let _ = searcher.search_path(
                 &matcher,
                 path,
                 UTF8(|line_num, text| {
-                    let line_text = text.trim_end_matches('\n').to_string();
+                    if cancel() || truncated.load(Ordering::Relaxed) {
+                        return Ok(false);
+                    }
+                    let path = abs.get_or_insert_with(|| {
+                        display_path(path, &root_path, &root_display, &workspace)
+                    });
                     let mut guard = hits.lock().unwrap();
                     if guard.len() >= cap {
                         truncated.store(true, Ordering::Relaxed);
                         return Ok(false);
                     }
                     guard.push(GrepHit {
-                        path: abs.clone(),
-                        rel: rel_clone.clone(),
+                        path: path.clone(),
+                        rel: rel.clone(),
                         line: line_num,
-                        text: line_text,
+                        text: text.trim_end_matches('\n').to_string(),
                     });
                     Ok(true)
                 }),
@@ -241,13 +245,7 @@ pub fn fs_grep_interactive(
 
     let cancel = || state.generation.load(Ordering::SeqCst) != my_gen;
     Ok(search_tree(
-        &root_path,
-        &root,
-        &workspace,
-        &matcher,
-        &None,
-        cap,
-        &cancel,
+        &root_path, &root, &workspace, &matcher, &None, cap, &cancel,
     ))
 }
 
@@ -361,11 +359,26 @@ mod tests {
         let ws = WorkspaceEnv::from_option(None);
         let root_display = dir.path().to_string_lossy().to_string();
 
-        let live = search_tree(dir.path(), &root_display, &ws, &matcher, &None, 100, &|| false);
+        let live = search_tree(
+            dir.path(),
+            &root_display,
+            &ws,
+            &matcher,
+            &None,
+            100,
+            &|| false,
+        );
         assert_eq!(live.hits.len(), 1, "uncancelled search finds the match");
 
-        let stopped =
-            search_tree(dir.path(), &root_display, &ws, &matcher, &None, 100, &|| true);
+        let stopped = search_tree(
+            dir.path(),
+            &root_display,
+            &ws,
+            &matcher,
+            &None,
+            100,
+            &|| true,
+        );
         assert!(stopped.hits.is_empty(), "cancelled search yields nothing");
     }
 }
