@@ -1,6 +1,11 @@
 use std::path::Path;
 use std::time::UNIX_EPOCH;
-use std::{fs, io::Write};
+use std::{
+    fs,
+    io::{self, Read, Write},
+};
+
+use super::blocking;
 
 use serde::Serialize;
 use tauri::Emitter;
@@ -61,42 +66,58 @@ pub async fn fs_read_file(
     force: Option<bool>,
 ) -> Result<ReadResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
-    read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))
+    blocking(move || read_file_sync(&resolve_path(&path, &workspace), force.unwrap_or(false))).await
 }
 
 fn read_file_sync(p: &Path, force: bool) -> Result<ReadResult, String> {
-    let meta = std::fs::metadata(p).map_err(|e| {
-        log::debug!("fs_read_file stat({}) failed: {e}", p.display());
-        e.to_string()
-    })?;
-
-    let size = meta.len();
-    let limit = if force {
-        FORCE_MAX_READ_BYTES
-    } else {
-        MAX_READ_BYTES
+    let read = || -> io::Result<ReadResult> {
+        let file = fs::File::open(p)?;
+        let meta = file.metadata()?;
+        let limit = if force {
+            FORCE_MAX_READ_BYTES
+        } else {
+            MAX_READ_BYTES
+        };
+        read_content(file, meta.len(), limit, mtime_millis(&meta))
     };
+    read().map_err(|e| {
+        log::debug!("fs_read_file({}) failed: {e}", p.display());
+        e.to_string()
+    })
+}
+
+fn read_content(mut input: impl Read, size: u64, limit: u64, mtime: u64) -> io::Result<ReadResult> {
     if size > limit {
         return Ok(ReadResult::TooLarge { size, limit });
     }
 
-    let bytes = std::fs::read(p).map_err(|e| {
-        log::debug!("fs_read_file read({}) failed: {e}", p.display());
-        e.to_string()
-    })?;
-
-    // Null-byte sniff on the first chunk. Not perfect (misses UTF-16 BOM
-    // cases) but catches the common "this is a PNG" mistake cheaply.
-    let sniff_len = bytes.len().min(BINARY_SNIFF_BYTES);
-    if bytes[..sniff_len].contains(&0) {
+    // Inspect a bounded prefix before allocating a full file buffer. A UTF-8
+    // code point split across the boundary has no error_len and needs the tail.
+    let prefix_len = (BINARY_SNIFF_BYTES as u64).min(limit + 1);
+    let mut bytes = Vec::with_capacity(size.min(prefix_len) as usize + 1);
+    input.by_ref().take(prefix_len).read_to_end(&mut bytes)?;
+    if bytes.contains(&0)
+        || (bytes.len() == BINARY_SNIFF_BYTES
+            && std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_some()))
+    {
         return Ok(ReadResult::Binary { size });
     }
 
+    if bytes.len() as u64 == prefix_len {
+        // A writer can grow the file between stat and read. Consume at most
+        // one extra byte to distinguish exactly-at-limit from oversized.
+        bytes.reserve_exact((size as usize + 1).saturating_sub(bytes.len()));
+        input.take(limit + 1 - prefix_len).read_to_end(&mut bytes)?;
+    }
+    let size = bytes.len() as u64;
+    if size > limit {
+        return Ok(ReadResult::TooLarge { size, limit });
+    }
     match String::from_utf8(bytes) {
         Ok(content) => Ok(ReadResult::Text {
             content,
             size,
-            mtime: mtime_millis(&meta),
+            mtime,
         }),
         Err(_) => Ok(ReadResult::Binary { size }),
     }
@@ -134,25 +155,20 @@ pub async fn fs_write_file(
 ) -> Result<u64, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let target = resolve_path(&path, &workspace);
-    let original_permissions = fs::metadata(&target).ok().map(|m| m.permissions());
-    write_atomic(&target, content.as_bytes()).map_err(|e| {
-        log::warn!("fs_write_file({}) failed: {e}", target.display());
-        e.to_string()
-    })?;
+    let mtime = blocking(move || {
+        let original_permissions = fs::metadata(&target).ok().map(|m| m.permissions());
+        write_atomic(&target, content.as_bytes()).map_err(|e| {
+            log::warn!("fs_write_file({}) failed: {e}", target.display());
+            e.to_string()
+        })?;
 
-    if let Some(perms) = original_permissions {
-        let _ = fs::set_permissions(&target, perms);
-    }
-    let mtime = fs::metadata(&target)
-        .map(|m| mtime_millis(&m))
-        .unwrap_or(0);
-    let _ = app.emit(
-        "fs:file-written",
-        FileWrittenEvent {
-            path: path.clone(),
-            source,
-        },
-    );
+        if let Some(perms) = original_permissions {
+            let _ = fs::set_permissions(&target, perms);
+        }
+        Ok(fs::metadata(&target).map(|m| mtime_millis(&m)).unwrap_or(0))
+    })
+    .await?;
+    let _ = app.emit("fs:file-written", FileWrittenEvent { path, source });
 
     Ok(mtime)
 }
@@ -164,20 +180,26 @@ pub async fn fs_canonicalize(
 ) -> Result<String, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let p = resolve_path(&path, &workspace);
-    let canon = std::fs::canonicalize(&p).map_err(|e| e.to_string())?;
-    Ok(super::to_canon(&canon))
+    blocking(move || {
+        fs::canonicalize(p)
+            .map(super::to_canon)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<FileStat, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
     let p = resolve_path(&path, &workspace);
-    let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
-    // fs::metadata follows symlinks, so the link check needs symlink_metadata.
-    let kind = if std::fs::symlink_metadata(&p)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
+    blocking(move || stat_sync(&p).map_err(|e| e.to_string())).await
+}
+
+fn stat_sync(p: &Path) -> io::Result<FileStat> {
+    let mut meta = fs::symlink_metadata(p)?;
+    let kind = if meta.is_symlink() {
+        // Report the link type but preserve the target's size and mtime.
+        meta = fs::metadata(p)?;
         StatKind::Symlink
     } else if meta.is_dir() {
         StatKind::Dir
@@ -250,6 +272,69 @@ mod tests {
             read_file_sync(&f, true).unwrap(),
             ReadResult::Text { .. }
         ));
+    }
+
+    #[test]
+    fn binary_prefix_does_not_read_the_rest_of_the_file() {
+        for first in [0, 0xff] {
+            let mut data = vec![b'x'; BINARY_SNIFF_BYTES * 3];
+            data[0] = first;
+            let len = data.len() as u64;
+            let mut reader = io::Cursor::new(data);
+            assert!(
+                matches!(read_content(&mut reader, len, MAX_READ_BYTES, 0).unwrap(),
+                ReadResult::Binary { size } if size == len)
+            );
+            assert_eq!(reader.position(), BINARY_SNIFF_BYTES as u64);
+        }
+    }
+
+    #[test]
+    fn utf8_spanning_the_sniff_boundary_is_preserved() {
+        let content = format!("{}公式", "a".repeat(BINARY_SNIFF_BYTES - 1));
+        let len = content.len() as u64;
+        assert!(
+            matches!(read_content(content.as_bytes(), len, len, 9).unwrap(),
+            ReadResult::Text { content: text, size, mtime: 9 } if text == content && size == len)
+        );
+    }
+
+    #[test]
+    fn caps_reads_when_the_file_grows_after_stat() {
+        let mut reader = io::repeat(b'a');
+        let limit = MAX_READ_BYTES / 100;
+        assert!(matches!(read_content(&mut reader, 0, limit, 0).unwrap(),
+            ReadResult::TooLarge { size, limit: cap } if size == limit + 1 && cap == limit));
+    }
+
+    #[test]
+    fn stat_preserves_regular_file_and_directory_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        fs::write(&file, b"text").unwrap();
+        assert!(matches!(
+            stat_sync(&file).unwrap(),
+            FileStat {
+                size: 4,
+                kind: StatKind::File,
+                ..
+            }
+        ));
+        assert!(matches!(stat_sync(dir.path()).unwrap().kind, StatKind::Dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stat_keeps_link_kind_and_follows_the_target_for_size_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        let link = dir.path().join("alias");
+        fs::write(&file, b"sample").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let stat = stat_sync(&link).unwrap();
+        assert!(matches!(stat.kind, StatKind::Symlink));
+        assert_eq!(stat.size, 6);
+        assert_eq!(stat.mtime, stat_sync(&file).unwrap().mtime);
     }
 
     #[test]

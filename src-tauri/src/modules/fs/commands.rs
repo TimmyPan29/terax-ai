@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use super::{grep, search, tree};
+use super::{blocking, grep, search, tree};
 use crate::modules::workspace::WorkspaceEnv;
 
 #[derive(Default)]
@@ -15,14 +15,6 @@ fn start_query(generation: &Arc<AtomicU64>) -> impl Fn() -> bool + Send + Sync +
     let generation = Arc::clone(generation);
     let id = generation.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     move || generation.load(Ordering::Relaxed) != id
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(work)
-        .await
-        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
