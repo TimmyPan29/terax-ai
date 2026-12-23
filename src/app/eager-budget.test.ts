@@ -60,6 +60,14 @@ describe("startup bundle budget", () => {
     expect(heavyEagerHits("src/main.tsx")).toEqual([]);
   });
 
+  it("opens a text editor without loading AI providers or the chat runtime", () => {
+    const { hits } = traceEager("src/modules/editor/EditorPane.tsx", [
+      "ai",
+      "@ai-sdk",
+    ]);
+    expect([...hits.keys()]).toEqual([]);
+  });
+
   it("settings window does not eagerly pull editor/AI/markdown stacks", () => {
     expect(heavyEagerHits("src/settings/main.tsx")).toEqual([]);
   });

@@ -5,9 +5,7 @@ import {
   modelSupportsTemperature,
   modelUsesReasoningTokens,
 } from "@/modules/ai/config";
-import { buildLanguageModel } from "@/modules/ai/lib/agent";
 import { EMPTY_PROVIDER_KEYS } from "@/modules/ai/lib/keyring";
-import { generateText } from "ai";
 import {
   buildUserPrompt,
   COMPLETION_SYSTEM_PROMPT,
@@ -40,6 +38,12 @@ export async function requestCompletion(
   if (!modelId) {
     throw new Error(`No autocomplete model id set for ${deps.provider}.`);
   }
+  if (signal.aborted) return "";
+  const [{ buildLanguageModel }, { generateText }] = await Promise.all([
+    import("@/modules/ai/lib/agent"),
+    import("ai"),
+  ]);
+  if (signal.aborted) return "";
   const keys = { ...EMPTY_PROVIDER_KEYS, [deps.provider]: deps.apiKey };
   const model = await buildLanguageModel(deps.provider, keys, modelId, {
     lmstudioBaseURL: deps.lmstudioBaseURL || LMSTUDIO_DEFAULT_BASE_URL,
@@ -48,6 +52,7 @@ export async function requestCompletion(
     openaiCompatibleBaseURL: deps.openaiCompatibleBaseURL,
   });
 
+  if (signal.aborted) return "";
   const isReasoning = modelUsesReasoningTokens(deps.provider, modelId);
   const providerOptions = isReasoning
     ? {

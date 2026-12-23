@@ -122,8 +122,21 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
             // and force Mermaid or provider SDKs into both window entries.
             {
               name: "react",
-              priority: 1,
+              priority: 3,
               test: /vite\/preload-helper|\/vite\/dist\/|\/node_modules\/(react|react-dom|scheduler|clsx|tailwind-merge|class-variance-authority)\//,
+            },
+            // Keep common code separate from the first language or provider
+            // group that imports it. Otherwise opening any file pulls in CSS,
+            // Go and provider-specific code.
+            {
+              name: "cm-core",
+              priority: 2,
+              test: /\/node_modules\/@codemirror\/(state|view|autocomplete|commands|language|lint|search)\//,
+            },
+            {
+              name: "ai-core",
+              priority: 2,
+              test: /\/node_modules\/(ai|@ai-sdk\/(provider|provider-utils|react))\//,
             },
             { name: featureChunk },
           ],

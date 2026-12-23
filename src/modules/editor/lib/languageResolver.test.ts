@@ -1,7 +1,12 @@
 import { syntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
-import { describe, expect, it } from "vitest";
-import { resolveDisplayName, resolveLanguage } from "./languageResolver";
+import { describe, expect, it, vi } from "vitest";
+import { extensionMap } from "./languageDefinitions";
+import {
+  resolveDisplayName,
+  resolveLanguage,
+  resolveLanguageSync,
+} from "./languageResolver";
 
 describe("resolveDisplayName", () => {
   it("resolves real extensions", () => {
@@ -71,5 +76,41 @@ describe("resolveDisplayName", () => {
     expect(resolveDisplayName("notes")).toBe("Notes");
     expect(resolveDisplayName(null)).toBe("Plain Text");
     expect(resolveDisplayName("")).toBe("Plain Text");
+  });
+});
+
+describe("language mode cache", () => {
+  it("shares a pending mode across aliases, then reuses the result", async () => {
+    const js = extensionMap.get("js");
+    if (!js) throw new Error("Missing JavaScript mode");
+    const loader = vi.spyOn(js, "loader");
+    try {
+      const [a, b] = await Promise.all([
+        resolveLanguage("first.js"),
+        resolveLanguage("other.cjs"),
+      ]);
+      expect(a?.id).toBe("js");
+      expect(b).toBe(a);
+      expect(resolveLanguageSync("third.MJS")).toBe(a);
+      expect(loader).toHaveBeenCalledOnce();
+    } finally {
+      loader.mockRestore();
+    }
+  });
+
+  it("allows a failed language load to retry", async () => {
+    const ts = extensionMap.get("ts");
+    if (!ts) throw new Error("Missing TypeScript mode");
+    const loader = vi
+      .spyOn(ts, "loader")
+      .mockRejectedValueOnce(new Error("offline"));
+    try {
+      await expect(resolveLanguage("first.ts")).rejects.toThrow("offline");
+      expect(resolveLanguageSync("first.ts")).toBeNull();
+      expect((await resolveLanguage("retry.mts"))?.id).toBe("ts");
+      expect(loader).toHaveBeenCalledTimes(2);
+    } finally {
+      loader.mockRestore();
+    }
   });
 });

@@ -12,11 +12,15 @@ export interface LanguageResult {
   id: string;
 }
 
-const cache = new Map<string, LanguageResult | null>();
+// The finite set of definitions bounds both maps. Aliases share one mode,
+// including while the initial warm-up and editor mount overlap.
+const cache = new Map<LanguageDefinition, LanguageResult>();
+const pending = new Map<LanguageDefinition, Promise<LanguageResult>>();
 
 function basenameOf(filename: string): string {
-  const lower = filename.toLowerCase();
-  return lower.split(/[\\/]/).pop() ?? lower;
+  const start =
+    Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\")) + 1;
+  return filename.slice(start).toLowerCase();
 }
 
 function extOf(base: string): string | null {
@@ -32,58 +36,53 @@ function prefixOf(base: string): string | null {
 
 // Order: exact filename, real extension, then filename prefix scoped to
 // name-based languages (so `Dockerfile.web` resolves while Go never captures
-// `go.sum`). Always returns a key so misses are negative-cached too.
-function match(base: string): {
-  key: string;
-  def: LanguageDefinition | undefined;
-} {
+// `go.sum`).
+function match(base: string): LanguageDefinition | undefined {
   const byName = filenameMap.get(base);
-  if (byName) return { key: `name:${base}`, def: byName };
+  if (byName) return byName;
 
   const ext = extOf(base);
-  if (ext) {
-    const byExt = extensionMap.get(ext);
-    if (byExt) return { key: `ext:${ext}`, def: byExt };
-  }
+  const byExt = ext && extensionMap.get(ext);
+  if (byExt) return byExt;
 
   const prefix = prefixOf(base);
-  if (prefix) {
-    const byPrefix = filenameMap.get(prefix);
-    if (byPrefix) return { key: `name:${prefix}`, def: byPrefix };
-  }
-
-  return { key: ext ? `ext:${ext}` : `name:${base}`, def: undefined };
+  return prefix ? filenameMap.get(prefix) : undefined;
 }
 
 export function resolveDisplayName(filename: string | null): string {
   if (!filename) return "Plain Text";
   const base = basenameOf(filename);
-  const { def } = match(base);
+  const def = match(base);
   if (def) return def.name;
   return base.charAt(0).toUpperCase() + base.slice(1);
 }
 
 export function resolveLanguageSync(filename: string): LanguageResult | null {
-  return cache.get(match(basenameOf(filename)).key) ?? null;
+  const def = match(basenameOf(filename));
+  return def ? (cache.get(def) ?? null) : null;
 }
 
 export async function resolveLanguage(
   filename: string,
 ): Promise<LanguageResult | null> {
-  const { key, def } = match(basenameOf(filename));
-  const cached = cache.get(key);
-  if (cached !== undefined) return cached;
-  if (!def) {
-    cache.set(key, null);
-    return null;
+  const def = match(basenameOf(filename));
+  if (!def) return null;
+  const cached = cache.get(def);
+  if (cached) return cached;
+  const loading = pending.get(def);
+  if (loading) return loading;
+
+  const load = def.loader().then((ext) => {
+    const result = { ext, name: def.name, id: def.extensions[0] ?? "" };
+    cache.set(def, result);
+    return result;
+  });
+  pending.set(def, load);
+  try {
+    return await load;
+  } finally {
+    pending.delete(def);
   }
-  const result: LanguageResult = {
-    ext: await def.loader(),
-    name: def.name,
-    id: def.extensions[0] ?? "",
-  };
-  cache.set(key, result);
-  return result;
 }
 
 export function preloadLanguages(filenames: string[]): void {

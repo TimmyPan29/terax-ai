@@ -1,9 +1,8 @@
 import { endpointIdFromCompatModel } from "@/modules/ai/config";
-import { getCustomEndpointKey, getKey } from "@/modules/ai/lib/keyring";
+import { useChatStore } from "@/modules/ai/store/chatStore";
 import { lspFormatDocument, useLspExtension } from "@/modules/lsp";
 import type { MarkdownViewMode } from "@/modules/markdown/MarkdownViewToggle";
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { onKeysChanged } from "@/modules/settings/store";
 import { acceptCompletion, startCompletion } from "@codemirror/autocomplete";
 import { redo, undo } from "@codemirror/commands";
 import {
@@ -168,51 +167,6 @@ export const EditorPane = memo(
     const [langId, setLangId] = useState<string | null>(null);
     const [reloadRevision, setReloadRevision] = useState(0);
     const [assetCacheKey] = useState(() => crypto.randomUUID());
-    const apiKeyRef = useRef<string | null>(null);
-
-    useEffect(() => {
-      let cancelled = false;
-      const refresh = async () => {
-        const s = usePreferencesStore.getState();
-        const provider = s.autocompleteProvider;
-        if (
-          provider === "lmstudio" ||
-          provider === "mlx" ||
-          provider === "ollama"
-        ) {
-          apiKeyRef.current = null;
-          return;
-        }
-        // OpenAI-compatible keys live in a per-endpoint keyring slot.
-        if (provider === "openai-compatible") {
-          const eid = endpointIdFromCompatModel(s.autocompleteModelId);
-          const k = eid ? await getCustomEndpointKey(eid) : null;
-          if (!cancelled) apiKeyRef.current = k;
-          return;
-        }
-        const k = await getKey(provider);
-        if (!cancelled) apiKeyRef.current = k;
-      };
-      void refresh();
-      let unlistenKeys: (() => void) | undefined;
-      void onKeysChanged(() => void refresh()).then((un) => {
-        if (cancelled) un();
-        else unlistenKeys = un;
-      });
-      const unsubPrefs = usePreferencesStore.subscribe((state, prev) => {
-        if (
-          state.autocompleteProvider !== prev.autocompleteProvider ||
-          state.autocompleteModelId !== prev.autocompleteModelId
-        ) {
-          void refresh();
-        }
-      });
-      return () => {
-        cancelled = true;
-        unlistenKeys?.();
-        unsubPrefs();
-      };
-    }, []);
     // Stabilize save + onSaved via refs so the extensions array never changes
     // identity — a new identity makes @uiw/react-codemirror reconfigure the
     // whole state, wiping the language compartment.
@@ -381,6 +335,7 @@ export const EditorPane = memo(
           getPrefs: () => {
             const s = usePreferencesStore.getState();
             const p = s.autocompleteProvider;
+            const keys = useChatStore.getState();
             // autocompleteModelId holds the compat- id of the chosen endpoint.
             const compatEp =
               p === "openai-compatible"
@@ -406,7 +361,9 @@ export const EditorPane = memo(
               trigger: s.autocompleteTrigger,
               provider: p,
               modelId,
-              apiKey: apiKeyRef.current,
+              apiKey: compatEp
+                ? (keys.customEndpointKeys[compatEp.id] ?? null)
+                : keys.apiKeys[p],
               lmstudioBaseURL: s.lmstudioBaseURL,
               mlxBaseURL: s.mlxBaseURL,
               ollamaBaseURL: s.ollamaBaseURL,
@@ -481,12 +438,13 @@ export const EditorPane = memo(
       void resolveLanguage(resolvePath).catch(() => {});
     }, [path, overrideLanguage]);
 
+    const skipSyntax = doc.status === "ready" && doc.size > SYNTAX_MAX_BYTES;
     useEffect(() => {
       const ext =
         overrideLanguage || (path.split(".").pop()?.toLowerCase() ?? null);
       languageRef.current = ext;
       if (doc.status !== "ready") return;
-      if (doc.size > SYNTAX_MAX_BYTES) {
+      if (skipSyntax) {
         setLangId(null);
         const view = cmRef.current?.view;
         view?.dispatch({ effects: languageCompartment.reconfigure([]) });
@@ -514,7 +472,7 @@ export const EditorPane = memo(
       return () => {
         cancelled = true;
       };
-    }, [path, doc.status, overrideLanguage]);
+    }, [path, doc.status, overrideLanguage, skipSyntax]);
 
     useImperativeHandle(
       ref,
