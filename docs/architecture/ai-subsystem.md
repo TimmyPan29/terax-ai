@@ -55,7 +55,16 @@ Conversations are organized into sessions. Persistence lives in `terax-ai-sessio
 - `activeId` key: active session id
 - `messages:<id>` keys: per-session messages, loaded lazily
 
-`AgentRunBridge` mirrors active-session messages to disk on every change and auto-derives titles from the first user message.
+The first chat or composer activation loads session metadata, agents and
+snippets. Concurrent opens share the same read. An explicit new chat waits for
+that read before saving the updated list. Only opening a session transfers its
+message bodies to the webview. The chat cache retains at most eight sessions,
+protecting the active one and flushing pending changes before eviction.
+
+`AgentRunBridge` stays mounted after first use to handle approvals and message
+updates in the background. Message persistence is debounced during streaming.
+The file picker caches four recent workspace indexes for up to one minute
+and keeps local and WSL roots separate.
 
 ## Composer
 

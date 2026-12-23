@@ -40,14 +40,24 @@ Output streams from `pty_open` via a Tauri `Channel<PtyEvent>`.
 
 ### File system (`src-tauri/src/modules/fs/`)
 
+`commands.rs` dispatches the tree, search and grep commands on the blocking
+pool. `file.rs` uses the same pool for file I/O. Interactive file and content
+queries have separate cancellation counters. Background tool calls run
+independently of interactive searches.
+
 #### Tree
 
 - `list_subdirs` - list subdirectories
-- `fs_read_dir` - read a directory
+- `fs_read_dir` lists directories first in natural order. Setting
+  `includeMetadata` to false omits the size and mtime fields. The optional
+  `completionPrefix` enables case-insensitive path completion, capped at 200
+  entries even for an empty prefix. Omitting it returns the full listing.
 
 #### File
 
-- `fs_read_file` - read file contents
+- `fs_read_file` inspects up to 8 KiB before allocating a full text buffer.
+  Normal and explicit force reads are limited to 10 MiB and 50 MiB. A single
+  extra byte detects growth across the limit during a read.
 - `fs_write_file` - write file contents
 - `fs_stat` - file metadata
 - `fs_canonicalize` - canonical path
@@ -63,13 +73,16 @@ Output streams from `pty_open` via a Tauri `Channel<PtyEvent>`.
 
 #### Search
 
-- `fs_search` - fuzzy file finder
+- `fs_search` keeps only the best matches in a heap, preserving walk order
+  on ties. The default result limit is 200 and the maximum is 1,000.
 - `fs_list_files` - recursive file listing
 
 #### Grep
 
-- `fs_grep` - content search
-- `fs_grep_interactive` - interactive content search
+- `fs_grep` and `fs_grep_interactive` share a directory iterator across up
+  to four workers per query. Each worker takes a batch of up to eight paths
+  and reuses its search buffer. Interactive searches use a literal query
+  with smart case. Tool calls support regular expressions and globs.
 - `fs_glob` - glob matching
 
 ### Git (`src-tauri/src/modules/git/`)

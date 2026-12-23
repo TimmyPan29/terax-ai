@@ -3,11 +3,12 @@
 PDF tabs use a lazy PDF.js viewer because the previous native PDF iframe did not
 provide a consistent find interface across WKWebView and WebView2.
 
-The existing `search.focus` shortcut dispatch calls the editor handle. PDF paths
-increment a search request signal, so Cmd-F on macOS and Ctrl-F on Windows open
-and focus the PDF search field even while the viewer is loading. Other files
-retain CodeMirror search. Enter and Shift-Enter navigate matches across pages;
-Escape closes the field. Matches are highlighted and counted. Case-sensitive
+A PDF tab loads the asset directly through PDF.js. Text buffers and CodeMirror
+remain unloaded. The `search.focus` shortcut opens Find with Cmd-F on macOS
+or Ctrl-F on Windows and Linux. A shortcut pressed before the pane loads stays
+queued until its handle attaches. Switching tabs cancels that request.
+Other files retain CodeMirror search. Enter and Shift-Enter navigate matches
+across pages. Escape closes the field. Matches are highlighted and counted. Case-sensitive
 and whole-word matching follow the interaction model reviewed in Pdfcraft.
 Search requires a PDF text layer; this implementation does not add OCR.
 
@@ -24,10 +25,9 @@ No CDN is used. `connect-src` permits only the existing application origins and
 the specific Tauri asset origins needed to fetch local PDFs. The PDF worker uses
 the existing `worker-src 'self' blob:` policy.
 
-The PDF code and worker have a separate 650 kB gzip budget. The existing startup,
-non-PDF, terminal and Mermaid budgets are retained. The measured PDF code and
-worker are approximately 605 kB gzip; the startup JS remains approximately
-237 kB gzip. Support assets are separate from the JavaScript budget.
+The PDF code and worker have a separate 650 kB gzip budget. Support assets
+are measured separately from JavaScript. The main and settings budgets
+include their complete preload graphs. See [startup performance](startup-performance.md).
 
 Verification for v1.0.4:
 
@@ -54,12 +54,16 @@ An unmodified primary-pointer press on blank PDF space clears the document's
 native text selection. Text, interactive controls, modifier-assisted gestures,
 and selections belonging to other surfaces are left to their normal handlers.
 
-Each editor instance uses a unique asset cache key and increments its revision
+Each PDF tab uses a unique asset cache key and increments its revision
 on file watch notifications or manual reload. This prevents reopening a PDF
 from reusing an earlier tab's cached bytes. The viewer retains its page and
 search state across reloads.
 
 A single click in the explorer opens each PDF in its own persistent tab.
+The preview canvas has at most 8,388,608 pixels and a 4,096-pixel maximum
+edge. At high zoom or display density this can lower the effective pixel
+density while keeping the CSS dimensions and reference positions intact.
+Dismissing or replacing a preview releases its canvas.
 Opening the same path again activates that tab in the current workspace.
 
 Hovering over an internal link, such as an equation number or citation, for
