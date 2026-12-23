@@ -1,12 +1,7 @@
 import catppuccinIcons from "@iconify-json/catppuccin/icons.json";
 import { EXT_TO_LANGUAGE_ID } from "./constants";
-import * as fileIconsMod from "./fileIcons";
-import * as folderIconsMod from "./folderIcons";
-
-const catFileNames = fileIconsMod.fileNames as Record<string, string>;
-const catFileExtensions = fileIconsMod.fileExtensions as Record<string, string>;
-const catLanguageIds = fileIconsMod.languageIds as Record<string, string>;
-const catFolderNames = folderIconsMod.folderNames as Record<string, string>;
+import { fileExtensions, fileNames, languageIds } from "./fileIcons";
+import { folderNames } from "./folderIcons";
 
 type IconifySet = {
   icons: Record<string, { body: string }>;
@@ -57,8 +52,7 @@ function buildDataUrl(iconName: string): string | null {
   return url;
 }
 
-function extOf(name: string): string {
-  const lower = name.toLowerCase();
+function extOf(lower: string): string {
   const dot = lower.indexOf(".");
   if (dot === -1 || dot === lower.length - 1) return "";
   return lower.slice(dot + 1);
@@ -67,7 +61,7 @@ function extOf(name: string): string {
 export function fileIconUrl(name: string): string {
   const lower = name.toLowerCase();
 
-  const byName = catFileNames[lower];
+  const byName = fileNames[lower];
   if (byName) {
     const url = buildDataUrl(byName);
     if (url) return url;
@@ -75,14 +69,14 @@ export function fileIconUrl(name: string): string {
 
   let ext = extOf(lower);
   while (ext) {
-    const iconName = catFileExtensions[ext];
+    const iconName = fileExtensions[ext];
     if (iconName) {
       const url = buildDataUrl(iconName);
       if (url) return url;
     }
     const langId = EXT_TO_LANGUAGE_ID[ext];
     if (langId) {
-      const iconByLang = catLanguageIds[langId];
+      const iconByLang = languageIds[langId];
       if (iconByLang) {
         const url = buildDataUrl(iconByLang);
         if (url) return url;
@@ -99,7 +93,7 @@ export function fileIconUrl(name: string): string {
 export function folderIconUrl(name: string, expanded: boolean): string {
   const lower = name.toLowerCase();
 
-  const mapped = catFolderNames[lower];
+  const mapped = folderNames[lower];
   if (mapped) {
     const slug = toIconifySlug(mapped);
     const target = expanded ? `${slug}-open` : slug;
