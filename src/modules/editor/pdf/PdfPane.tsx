@@ -1,5 +1,5 @@
-import type { PdfSession } from "@/modules/editor/pdf/pdfSession";
 import { clearPdfSelectionOnBlankPointer } from "@/modules/editor/pdf/pdfSelection";
+import type { PdfSession } from "@/modules/editor/pdf/pdfSession";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import {
   useCallback,
@@ -10,10 +10,12 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { createReferenceHover, hoverPlacement } from "./pdfHover";
 
 const button = "rounded px-2 py-1 text-xs hover:bg-accent disabled:opacity-40";
 
 type LinkHit = {
+  hoverHeight?: number;
   pageNumber: number;
   id?: string;
   relX?: number;
@@ -334,7 +336,7 @@ export default function PdfPane({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !visible) return;
+    if (!container || !visible || !ready) return;
     const isPreviewModifier = (event: MouseEvent | PointerEvent) => {
       const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
       return isMac ? event.metaKey : event.ctrlKey;
@@ -343,11 +345,81 @@ export default function PdfPane({
       previewAbort.current?.abort();
       setPreview(null);
     };
+    const hover = createReferenceHover(close);
+    const host = container.parentElement;
+    const linkSelector = ".linkAnnotation[data-internal-link]";
+    const onOver = (event: PointerEvent) => {
+      if (
+        event.pointerType !== "mouse" ||
+        event.buttons ||
+        !(event.target instanceof Element)
+      )
+        return;
+      if (previewRef.current?.contains(event.target)) {
+        hover.keep();
+        return;
+      }
+      const link = event.target.closest(linkSelector);
+      if (
+        !link ||
+        (event.relatedTarget instanceof Node &&
+          link.contains(event.relatedTarget))
+      )
+        return;
+      hover.enter(() => {
+        if (!session.current || previewRef.current || !container.contains(link))
+          return false;
+        const hit = findLinkAtEvent(container, event);
+        if (!hit?.id) return false;
+        const bounds = container.getBoundingClientRect();
+        const rect = link.getBoundingClientRect();
+        const placement = hoverPlacement(
+          rect.top - bounds.top,
+          rect.bottom - bounds.top,
+          bounds.height,
+          previewHeight,
+        );
+        if (!placement) return false;
+        const x = Math.max(
+          8,
+          Math.min(
+            event.clientX - bounds.left - 36,
+            bounds.width - previewWidth - 8,
+          ),
+        );
+        loadReferencePreview(
+          { ...hit, hoverHeight: placement.height },
+          x,
+          placement.y,
+          1,
+        );
+        return true;
+      });
+    };
+    const onOut = (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const source =
+        event.target.closest(linkSelector) ??
+        (previewRef.current?.contains(event.target)
+          ? previewRef.current
+          : null);
+      if (
+        !source ||
+        (event.relatedTarget instanceof Node &&
+          source.contains(event.relatedTarget))
+      )
+        return;
+      hover.leave();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") {
+        hover.reset();
+        close();
+      }
     };
     const onPointerDown = (event: PointerEvent) => {
       if (previewRef.current?.contains(event.target as Node)) return;
+      hover.close();
       // Ignore right-click / Cmd+Right-click events so opening a preview is never self-cancelled.
       if (event.button === 2 || isPreviewModifier(event)) return;
       if (Date.now() - lastTrigger.current.time < 250) return;
@@ -372,6 +444,7 @@ export default function PdfPane({
       ) {
         return;
       }
+      hover.reset();
       lastTrigger.current = { time: now, page: hit.pageNumber, id: hit.id };
       const bounds = container.getBoundingClientRect();
       const boxW = Math.min(previewWidth, Math.max(240, bounds.width - 16));
@@ -401,11 +474,20 @@ export default function PdfPane({
         triggerFromEvent(event);
       }
     };
+    host?.addEventListener("pointerover", onOver);
+    host?.addEventListener("pointerout", onOut);
+    container.addEventListener("scroll", hover.close);
+    window.addEventListener("blur", hover.close);
     container.addEventListener("pointerdown", onContainerPointerDown, true);
     container.addEventListener("contextmenu", triggerFromEvent);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPointerDown);
     return () => {
+      hover.close();
+      host?.removeEventListener("pointerover", onOver);
+      host?.removeEventListener("pointerout", onOut);
+      container.removeEventListener("scroll", hover.close);
+      window.removeEventListener("blur", hover.close);
       container.removeEventListener(
         "pointerdown",
         onContainerPointerDown,
@@ -415,7 +497,7 @@ export default function PdfPane({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [visible, previewWidth, previewHeight, loadReferencePreview]);
+  }, [visible, ready, previewWidth, previewHeight, loadReferencePreview]);
 
   useLayoutEffect(() => {
     if (!preview?.rendered) return;
@@ -676,7 +758,7 @@ export default function PdfPane({
               left: preview.x,
               top: preview.y,
               width: previewWidth,
-              height: previewHeight,
+              height: preview.hit.hoverHeight ?? previewHeight,
             }}
             onWheel={(e) => {
               if (e.metaKey || e.ctrlKey) {

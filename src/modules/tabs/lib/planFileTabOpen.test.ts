@@ -34,6 +34,20 @@ function editor(
 }
 
 describe("planFileTabOpen", () => {
+  it("keeps separate PDF tabs and reuses an open PDF without consuming the preview slot", () => {
+    const initial = editor(2, "/notes.txt", "one", true);
+    const first = planFileTabOpen([initial], "/a.pdf", false, "one", () => 3);
+    const second = planFileTabOpen(first.tabs, "/b.PDF", false, "one", () => 4);
+    expect(second.tabs).toEqual([
+      initial,
+      { ...editor(3, "/a.pdf", "one", false), title: "a.pdf" },
+      { ...editor(4, "/b.PDF", "one", false), title: "b.PDF" },
+    ]);
+    const again = planFileTabOpen(second.tabs, "/a.pdf", false, "one", () => 5);
+    expect(again.tabId).toBe(3);
+    expect(again.tabs).toBe(second.tabs);
+  });
+
   it("returns the allocated tab id synchronously for line targeting", () => {
     const plan = planFileTabOpen(
       [terminal],

@@ -230,7 +230,8 @@ export function planFileTabOpen(
   spaceId: string,
   allocId: () => number,
 ): { tabs: Tab[]; tabId: number } {
-  if (pin) {
+  // PDFs keep their own reading position, even on a single explorer click.
+  if (pin || path.toLowerCase().endsWith(".pdf")) {
     const existing = tabs.find(
       (tab) =>
         tab.kind === "editor" && tab.spaceId === spaceId && tab.path === path,
@@ -856,7 +857,7 @@ export function useTabs(initial?: Partial<TerminalTab>) {
    * - `pin = true` (default) — opens or activates a **persistent** tab.
    *   If the path is currently in the preview slot it is promoted in-place.
    *   Use this for programmatic opens (AI diff, New File dialog, etc.).
-   * - `pin = false` — VSCode-style **preview** tab. A single shared slot is
+   * - `pin = false` — VSCode-style **preview** tab except for PDFs. A single shared slot is
    *   reused: if a persistent tab for the path already exists it is activated;
    *   otherwise the current preview slot is replaced with the new path.
    */

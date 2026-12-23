@@ -59,6 +59,14 @@ on file watch notifications or manual reload. This prevents reopening a PDF
 from reusing an earlier tab's cached bytes. The viewer retains its page and
 search state across reloads.
 
+A single click in the explorer opens each PDF in its own persistent tab.
+Opening the same path again activates that tab in the current workspace.
+
+Hovering over an internal link, such as an equation number or citation, for
+300 ms opens a preview without navigating. The panel stays open while the
+pointer moves into it. Leaving both the link and panel for 180 ms, scrolling
+the document, or pressing Escape dismisses the hover preview.
+
 Command-right-click on macOS, or Control-right-click on Windows and Linux,
 on a PDF internal link opens a high-DPI scrollable preview of its destination
 on the first press (handling both `pointerdown` and `contextmenu`, plus
