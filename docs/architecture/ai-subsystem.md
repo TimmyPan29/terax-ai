@@ -62,7 +62,9 @@ message bodies to the webview. The chat cache retains at most eight sessions,
 protecting the active one and flushing pending changes before eviction.
 
 `AgentRunBridge` stays mounted after first use to handle approvals and message
-updates in the background. Message persistence is debounced during streaming.
+updates in the background. Repeated selections share a pending message read.
+Only the current selection can activate when that read resolves. The bridge
+skips unchanged message arrays on mount and debounces writes during streaming.
 The file picker caches four recent workspace indexes for up to one minute
 and keeps local and WSL roots separate.
 

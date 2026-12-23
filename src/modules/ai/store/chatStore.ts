@@ -176,9 +176,13 @@ const NOOP_LIVE: Live = {
 
 const CHATS_LRU_CAP = 8;
 export const chats = new Map<string, Chat<UIMessage>>();
+// The SDK replaces the messages array on edits. Remember its identity to
+// avoid sending the whole history back over IPC on an unchanged mount.
+const savedSnapshots = new WeakMap<Chat<UIMessage>, UIMessage[]>();
 
 export function touchChat(id: string, c: Chat<UIMessage>) {
-  if (chats.has(id)) chats.delete(id);
+  if (chats.get(id) !== c) savedSnapshots.set(c, c.messages);
+  chats.delete(id);
   chats.set(id, c);
   if (chats.size <= CHATS_LRU_CAP) return;
   const active = useChatStore.getState().activeSessionId;
@@ -190,9 +194,16 @@ export function touchChat(id: string, c: Chat<UIMessage>) {
     if (chats.size <= CHATS_LRU_CAP) break;
   }
 }
-// Initial messages for a session, populated at hydration time and consumed
-// when the matching Chat is constructed.
+
+// Only the selected session needs a seed while the lazy chat UI mounts.
 export const seedMessages = new Map<string, UIMessage[]>();
+let pendingSwitch: { id: string } | null = null;
+
+function stageSession(id: string, messages?: UIMessage[] | null) {
+  pendingSwitch = null;
+  seedMessages.clear();
+  if (messages?.length && !chats.has(id)) seedMessages.set(id, messages);
+}
 
 // Trailing debounce for per-token message persistence. Streaming fires
 // `persistMessages` on every token; without this we'd JSON-serialize the
@@ -209,7 +220,14 @@ function flushPersistEntry(id: string) {
   if (!entry) return;
   clearTimeout(entry.timer);
   pendingPersist.delete(id);
-  void saveMessages(id, entry.latest);
+  const chat = chats.get(id);
+  if (chat) savedSnapshots.set(chat, entry.latest);
+  void saveMessages(id, entry.latest).catch((error) => {
+    if (chat && savedSnapshots.get(chat) === entry.latest) {
+      savedSnapshots.delete(chat);
+    }
+    console.error("Failed to save chat messages", error);
+  });
 }
 
 export function flushPersist(id?: string): void {
@@ -333,11 +351,15 @@ export const useChatStore = create<StoreState>((set, get) => ({
       return initialLoad.promise;
     }
     const promise = loadAll()
-      .then(({ sessions }) => {
-        // Reuse the latest placeholder on ordinary open. An explicit new chat
-        // always gets its own id, even when the previous session was untitled.
-        const reuse = !initialLoad?.fresh && sessions[0]?.title === "New chat";
-        const session = reuse ? sessions[0] : emptySession();
+      .then(async ({ sessions }) => {
+        // A title alone cannot tell us whether the last chat was empty.
+        const first = sessions[0];
+        const candidate = !initialLoad?.fresh && first?.title === "New chat";
+        const messages = candidate ? await loadMessages(first.id) : null;
+        // Cmd/Ctrl-N can arrive while the previous messages are loading.
+        const reuse = candidate && !initialLoad?.fresh;
+        const session = reuse ? first : emptySession();
+        stageSession(session.id, reuse ? messages : null);
         const next = reuse ? sessions : [session, ...sessions];
         if (!reuse) void saveSessionsList(next);
         void saveActiveId(session.id);
@@ -371,6 +393,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
   newSession: () => {
     const meta = emptySession();
     const id = meta.id;
+    stageSession(id);
     const next = [meta, ...get().sessions];
     set({ sessions: next, activeSessionId: id, agentMeta: IDLE_META });
     void saveSessionsList(next);
@@ -379,27 +402,41 @@ export const useChatStore = create<StoreState>((set, get) => ({
   },
 
   switchSession: (id) => {
-    if (get().activeSessionId === id) return;
+    if (pendingSwitch?.id === id) return;
     if (!get().sessions.some((s) => s.id === id)) return;
+    pendingSwitch = null;
+    if (get().activeSessionId === id) return;
 
-    // Lazily seed the chat with persisted messages the first time we open
-    // this session. Subsequent switches reuse the cached Chat instance.
-    const flip = () => {
+    const activate = (messages?: UIMessage[] | null) => {
+      stageSession(id, messages);
       set({ activeSessionId: id, agentMeta: IDLE_META });
       void saveActiveId(id);
     };
-    if (chats.has(id) || seedMessages.has(id)) {
-      flip();
+    if (chats.has(id)) {
+      activate();
       return;
     }
-    void loadMessages(id).then((m) => {
-      if (m && m.length > 0 && !chats.has(id)) seedMessages.set(id, m);
-      flip();
-    });
+    // A slow response must never revive a deleted or superseded session.
+    const request = { id };
+    pendingSwitch = request;
+    void loadMessages(id).then(
+      (messages) => {
+        if (pendingSwitch === request) activate(messages);
+      },
+      (error) => {
+        if (pendingSwitch !== request) return;
+        pendingSwitch = null;
+        console.error("Failed to load chat messages", error);
+        // If the previous chat was deleted, leave the unreadable one intact.
+        if (!get().activeSessionId) get().newSession();
+      },
+    );
   },
 
   deleteSession: (id) => {
     const deleted = get().sessions.find((s) => s.id === id);
+    if (!deleted) return;
+    if (pendingSwitch?.id === id) pendingSwitch = null;
     const remaining = get().sessions.filter((s) => s.id !== id);
     chats.get(id)?.stop();
     chats.delete(id);
@@ -411,7 +448,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
     }
     void deleteSessionData(id);
     void useTodosStore.getState().clearSession(id);
-    if (deleted?.codexThreadId) {
+    if (deleted.codexThreadId) {
       void codexRequest("thread/archive", {
         threadId: deleted.codexThreadId,
       }).catch(() => {});
@@ -419,17 +456,26 @@ export const useChatStore = create<StoreState>((set, get) => ({
 
     if (remaining.length === 0) {
       const fresh = emptySession();
-      set({ sessions: [fresh], activeSessionId: fresh.id });
+      stageSession(fresh.id);
+      set({
+        sessions: [fresh],
+        activeSessionId: fresh.id,
+        agentMeta: IDLE_META,
+      });
       void saveSessionsList([fresh]);
       void saveActiveId(fresh.id);
       return;
     }
 
     const wasActive = get().activeSessionId === id;
-    const nextActive = wasActive ? remaining[0].id : get().activeSessionId;
-    set({ sessions: remaining, activeSessionId: nextActive });
+    set({
+      sessions: remaining,
+      activeSessionId: wasActive ? null : get().activeSessionId,
+    });
     void saveSessionsList(remaining);
-    if (wasActive) void saveActiveId(nextActive);
+    // The bridge persists on mount. Seed the replacement before activating it.
+    if (!get().activeSessionId && !pendingSwitch)
+      get().switchSession(remaining[0].id);
   },
 
   renameSession: (id, title) => {
@@ -456,23 +502,23 @@ export const useChatStore = create<StoreState>((set, get) => ({
   },
 
   persistMessages: (id, messages) => {
+    const sessions = get().sessions;
+    const meta = sessions.find((s) => s.id === id);
+    if (!meta) return;
     // Debounce the message-blob write so streaming doesn't pound the store.
     const existing = pendingPersist.get(id);
     if (existing) clearTimeout(existing.timer);
-    const timer = setTimeout(() => {
-      const entry = pendingPersist.get(id);
-      if (!entry) return;
+    const chat = chats.get(id);
+    if (chat && savedSnapshots.get(chat) === messages) {
       pendingPersist.delete(id);
-      void saveMessages(id, entry.latest);
-    }, PERSIST_DEBOUNCE_MS);
+      return;
+    }
+    const timer = setTimeout(() => flushPersistEntry(id), PERSIST_DEBOUNCE_MS);
     pendingPersist.set(id, { latest: messages, timer });
 
     // Update zustand session list only when the derived title actually
     // changes — otherwise we'd rewrite the sessions array (and trigger
     // re-renders + a store write) on every token.
-    const sessions = get().sessions;
-    const meta = sessions.find((s) => s.id === id);
-    if (!meta) return;
     const isUntitled = !meta.title || meta.title === "New chat";
     if (!isUntitled) return;
     const nextTitle = deriveTitle(messages);

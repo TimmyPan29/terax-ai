@@ -28,9 +28,9 @@ Compressed sizes sum the individual files at gzip level 9.
 
 | JavaScript | Baseline | Optimized |
 | --- | ---: | ---: |
-| Main entry and preloads | 1,438,184 B | 481,870 B |
-| Settings entry and preloads | 1,212,933 B | 257,256 B |
-| All client scripts, including lazy chunks | 2,964,796 B | 2,961,250 B |
+| Main entry and preloads | 1,438,184 B | 482,040 B |
+| Settings entry and preloads | 1,212,933 B | 257,436 B |
+| All client scripts, including lazy chunks | 2,964,796 B | 2,961,422 B |
 
 The main benefit is less work before first use. The total packaged JavaScript
 changes very little. These figures exclude fonts, CSS, WASM and native code.
@@ -69,7 +69,7 @@ outstanding paths. These measurements describe the test process, and vary
 with storage, file sizes, cache state and system load.
 
 The blocking pool keeps file I/O off the UI thread. Dispatch adds a small
-cost for short reads. On this fixture a 1 KiB text read took 14 to 29 microseconds,
-while rejecting a 10 MiB binary with a NUL in its header took 886 to 30
-microseconds. The binary check reads at most 8 KiB before allocating a text
-buffer.
+cost for short reads. In the local test the time to read a 1 KiB text file
+rose from 14 to 29 microseconds. The time to reject a 10 MiB binary with a
+NUL in its header fell from 886 to 30 microseconds. The binary check reads at
+most 8 KiB before allocating a text buffer.

@@ -1,19 +1,35 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { loadAll, saveSessionsList } from "@/modules/ai/lib/sessions";
-import { chats, touchChat, useChatStore } from "@/modules/ai/store/chatStore";
+import {
+  loadAll,
+  loadMessages,
+  saveActiveId,
+  saveMessages,
+  saveSessionsList,
+} from "@/modules/ai/lib/sessions";
+import {
+  chats,
+  flushPersist,
+  seedMessages,
+  touchChat,
+  useChatStore,
+} from "@/modules/ai/store/chatStore";
 
 vi.mock("@/modules/ai/lib/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/modules/ai/lib/sessions")>()),
   deleteSessionData: vi.fn(),
   loadAll: vi.fn(),
+  loadMessages: vi.fn(async () => null),
   saveSessionsList: vi.fn(),
   saveActiveId: vi.fn(),
+  saveMessages: vi.fn(async () => {}),
 }));
 
 vi.mock("@/modules/ai/lib/todos", () => ({ deleteTodos: vi.fn() }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(loadMessages).mockReset().mockResolvedValue(null);
+  seedMessages.clear();
   useChatStore.setState({
     sessionsHydrated: true,
     sessions: [],
@@ -200,5 +216,166 @@ describe("on-demand chat history", () => {
     } finally {
       log.mockRestore();
     }
+  });
+});
+
+describe("lazy message loading", () => {
+  const sessions = ["first", "second", "third"].map((id) => ({
+    id,
+    title: id,
+    createdAt: 1,
+    updatedAt: 2,
+  }));
+  const messages = [{ id: "msg", role: "user" as const, parts: [] }];
+
+  beforeEach(() => {
+    useChatStore.setState({ sessions, activeSessionId: "first" });
+  });
+
+  it("shares an in-flight read and drops a late reply after a faster selection", async () => {
+    let finish!: (data: typeof messages) => void;
+    const delayed = new Promise<typeof messages>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(loadMessages)
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce(messages);
+    const { switchSession } = useChatStore.getState();
+    switchSession("second");
+    switchSession("second");
+    expect(loadMessages).toHaveBeenCalledOnce();
+    switchSession("third");
+    await Promise.resolve();
+    finish(messages);
+    await delayed;
+    expect(useChatStore.getState().activeSessionId).toBe("third");
+    expect([...seedMessages]).toEqual([["third", messages]]);
+    expect(saveActiveId).toHaveBeenCalledExactlyOnceWith("third");
+  });
+
+  it.each(["new", "delete", "stay"])(
+    "ignores a stale reply after %s",
+    async (action) => {
+      vi.mocked(loadMessages).mockResolvedValueOnce(messages);
+      const { switchSession, deleteSession, newSession } =
+        useChatStore.getState();
+      switchSession("second");
+      if (action === "delete") deleteSession("second");
+      if (action === "new") newSession();
+      if (action === "stay") switchSession("first");
+      const selected = useChatStore.getState().activeSessionId;
+      await Promise.resolve();
+      expect(useChatStore.getState().activeSessionId).toBe(selected);
+      expect(seedMessages.size).toBe(0);
+    },
+  );
+
+  it("loads the next chat before mounting it when the active chat is deleted", async () => {
+    vi.mocked(loadMessages).mockResolvedValueOnce(messages);
+    useChatStore.getState().deleteSession("first");
+    expect(useChatStore.getState().activeSessionId).not.toBe("second");
+    await Promise.resolve();
+    expect(loadMessages).toHaveBeenCalledExactlyOnceWith("second");
+    expect(seedMessages.get("second")).toEqual(messages);
+    expect(useChatStore.getState().activeSessionId).toBe("second");
+  });
+
+  it("skips unchanged snapshots but writes edits and clearing a chat", () => {
+    const chat = { messages } as unknown as Parameters<typeof touchChat>[1];
+    const { persistMessages } = useChatStore.getState();
+    touchChat("first", chat);
+    try {
+      persistMessages("first", messages);
+      flushPersist("first");
+      expect(saveMessages).not.toHaveBeenCalled();
+
+      const next = [...messages, { ...messages[0], id: "next" }];
+      persistMessages("first", next);
+      flushPersist("first");
+      touchChat("first", chat);
+      persistMessages("first", next);
+      flushPersist("first");
+      expect(saveMessages).toHaveBeenCalledExactlyOnceWith("first", next);
+
+      persistMessages("first", []);
+      flushPersist("first");
+      expect(saveMessages).toHaveBeenLastCalledWith("first", []);
+      expect(saveMessages).toHaveBeenCalledTimes(2);
+    } finally {
+      chats.clear();
+    }
+  });
+
+  it("allows retrying an unchanged edit after a failed write", async () => {
+    const chat = { messages: [] } as unknown as Parameters<typeof touchChat>[1];
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { persistMessages } = useChatStore.getState();
+    try {
+      touchChat("first", chat);
+      vi.mocked(saveMessages).mockRejectedValueOnce(new Error("offline"));
+      persistMessages("first", messages);
+      flushPersist("first");
+      await Promise.resolve();
+      touchChat("first", chat);
+      persistMessages("first", messages);
+      flushPersist("first");
+      expect(saveMessages).toHaveBeenCalledTimes(2);
+    } finally {
+      log.mockRestore();
+      chats.clear();
+    }
+  });
+
+  it("drops pending and late writes for a deleted session", () => {
+    const { persistMessages, deleteSession } = useChatStore.getState();
+    persistMessages("second", messages);
+    deleteSession("second");
+    persistMessages("second", messages);
+    flushPersist("second");
+    expect(saveMessages).not.toHaveBeenCalled();
+  });
+
+  it("keeps the next selection valid if two chats are removed before loading", async () => {
+    vi.mocked(loadMessages)
+      .mockResolvedValueOnce(messages)
+      .mockResolvedValueOnce(messages);
+    const { deleteSession } = useChatStore.getState();
+    deleteSession("first");
+    deleteSession("second");
+    await Promise.resolve();
+    expect(useChatStore.getState().activeSessionId).toBe("third");
+    expect([...seedMessages]).toEqual([["third", messages]]);
+  });
+
+  it("keeps unreadable messages intact when selecting a replacement", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(loadMessages).mockRejectedValueOnce(new Error("offline"));
+      useChatStore.getState().deleteSession("first");
+      await Promise.resolve();
+      const state = useChatStore.getState();
+      expect(state.sessions).toEqual([
+        expect.objectContaining({ id: state.activeSessionId }),
+        ...sessions.slice(1),
+      ]);
+      expect(saveMessages).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("loads saved messages even when the session is titled New chat", async () => {
+    vi.mocked(loadAll).mockResolvedValueOnce({
+      sessions: [{ ...sessions[0], title: "New chat" }],
+      activeId: "first",
+    });
+    vi.mocked(loadMessages).mockResolvedValueOnce(messages);
+    useChatStore.setState({
+      sessionsHydrated: false,
+      activeSessionId: null,
+      sessions: [],
+    });
+    await useChatStore.getState().hydrateSessions();
+    expect(seedMessages.get("first")).toEqual(messages);
   });
 });
