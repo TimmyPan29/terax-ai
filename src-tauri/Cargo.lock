@@ -5512,7 +5512,7 @@ dependencies = [
 
 [[package]]
 name = "terax"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "block2",
  "bytes",
@@ -5563,7 +5563,7 @@ dependencies = [
 
 [[package]]
 name = "terax-cli"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "dirs 7.0.0",
  "libc",
@@ -5575,7 +5575,7 @@ dependencies = [
 
 [[package]]
 name = "terax-control-protocol"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "serde",
  "serde_json",
