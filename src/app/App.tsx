@@ -10,7 +10,7 @@ import { consumeLaunchFiles, getLaunchDir } from "@/lib/launchDir";
 import { quoteShellArg } from "@/lib/shellQuote";
 import { usePresence } from "@/lib/usePresence";
 import { useZoom } from "@/lib/useZoom";
-import { isMarkdownPath } from "@/lib/utils";
+import { isMarkdownPath, isPdfPath } from "@/lib/utils";
 import {
   type AgentLaunchRequest,
   AgentNotificationsBridge,
@@ -188,16 +188,15 @@ export default function App() {
   const tabsRef = useRef(tabs);
   const activeIdRef = useRef(activeId);
 
-  const activeTerminalTab = useMemo(() => {
-    const t = tabs.find((x) => x.id === activeId);
-    return t && t.kind === "terminal" ? t : null;
-  }, [tabs, activeId]);
+  const activeTab = tabs.find((t) => t.id === activeId);
+  const activeTerminalTab = activeTab?.kind === "terminal" ? activeTab : null;
   const activeLeafId = activeTerminalTab?.activeLeafId ?? null;
 
   const searchAddons = useRef<Map<number, TerminalSearchController>>(new Map());
   const [activeSearchAddon, setActiveSearchAddon] =
     useState<TerminalSearchController | null>(null);
   const searchInlineRef = useRef<SearchInlineHandle | null>(null);
+  const pendingPdfSearch = useRef<number | null>(null);
   const terminalRefs = useRef<Map<number, TerminalPaneHandle>>(new Map());
   const editorRefs = useRef<Map<number, EditorPaneHandle>>(new Map());
   const previewRefs = useRef<Map<number, PreviewPaneHandle>>(new Map());
@@ -246,6 +245,7 @@ export default function App() {
   const activeSpaceIdRef = useRef(activeSpaceId);
   useLayoutEffect(() => {
     tabsRef.current = tabs;
+    if (activeIdRef.current !== activeId) pendingPdfSearch.current = null;
     activeIdRef.current = activeId;
     activeSpaceIdRef.current = activeSpaceId;
   }, [tabs, activeId, activeSpaceId]);
@@ -350,10 +350,10 @@ export default function App() {
 
   const { hasComposer, keysLoaded } = useAiBootstrap();
 
-  const activeTab = tabs.find((t) => t.id === activeId);
   const isTerminalTab = activeTab?.kind === "terminal";
   const isBlockTab = activeTerminalTab?.blocks === true;
   const isEditorTab = activeTab?.kind === "editor";
+  const isPdfTab = isEditorTab && isPdfPath(activeTab.path);
   const isGitHistoryTab = activeTab?.kind === "git-history";
 
   useEditorFileSync({ tabs, tabsRef, editorRefs, workspace: workspaceEnv });
@@ -917,6 +917,8 @@ export default function App() {
       "search.focus": () => {
         const editor = editorRefs.current.get(activeId);
         if (editor) editor.openSearch();
+        // Keep Find on its original tab while the PDF pane chunk loads.
+        else if (isPdfTab) pendingPdfSearch.current = activeId;
         else searchInlineRef.current?.focus();
       },
       "ai.newChat": () => {
@@ -959,6 +961,7 @@ export default function App() {
     }),
     [
       activeId,
+      isPdfTab,
       openCommandPalette,
       stepSwitcher,
       cycleSpace,
@@ -1059,6 +1062,10 @@ export default function App() {
           pendingEditorNavigation.current.delete(id);
           if (pending.line === undefined) h.focus();
           else h.gotoLine(pending.line, { focus: pending.focus });
+        }
+        if (pendingPdfSearch.current === id) {
+          pendingPdfSearch.current = null;
+          h.openSearch();
         }
       } else {
         editorRefs.current.delete(id);

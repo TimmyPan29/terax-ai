@@ -118,7 +118,13 @@ export function EditorStack({
                 </div>
               )}
               <div className="min-h-0 flex-1">
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    <div className="grid h-full place-items-center text-xs text-muted-foreground">
+                      Loading…
+                    </div>
+                  }
+                >
                   {isPdfPath(t.path) ? (
                     <PdfPane
                       key={t.path}
