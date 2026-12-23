@@ -1,104 +1,43 @@
-import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
-import { currentWorkspaceEnv } from "@/modules/workspace";
+import { useWorkspaceEnvStore, type WorkspaceEnv } from "@/modules/workspace";
+import { type FileIndex, loadWorkspaceFiles } from "../lib/workspaceFileIndex";
 
-export type WorkspaceFilesState = {
-  files: string[];
-  indexing: boolean;
-  truncated: boolean;
-};
+export type WorkspaceFilesState = FileIndex & { indexing: boolean };
 
-type ListFilesResult = { files: string[]; truncated: boolean };
-
-type CacheEntry = {
-  files: string[];
-  truncated: boolean;
-  fetchedAt: number;
-};
-
-const CACHE_TTL_MS = 60_000;
-const cache = new Map<string, CacheEntry>();
-const inflight = new Map<string, Promise<CacheEntry>>();
-
-function isFresh(entry: CacheEntry): boolean {
-  return Date.now() - entry.fetchedAt < CACHE_TTL_MS;
-}
-
-function fetchFiles(root: string): Promise<CacheEntry> {
-  const existing = inflight.get(root);
-  if (existing) return existing;
-  const promise = invoke<ListFilesResult>("fs_list_files", {
-    root,
-    workspace: currentWorkspaceEnv(),
-  })
-    .then((res) => {
-      const entry: CacheEntry = {
-        files: res.files,
-        truncated: res.truncated,
-        fetchedAt: Date.now(),
-      };
-      cache.set(root, entry);
-      return entry;
-    })
-    .finally(() => {
-      inflight.delete(root);
-    });
-  inflight.set(root, promise);
-  return promise;
-}
+const EMPTY = { files: [], truncated: false, indexing: false };
+const LOADING = { ...EMPTY, indexing: true };
 
 export function useWorkspaceFiles(
   workspaceRoot: string | null,
   enabled: boolean,
 ): WorkspaceFilesState {
-  const [state, setState] = useState<WorkspaceFilesState>(() => {
-    if (!workspaceRoot) {
-      return { files: [], indexing: false, truncated: false };
-    }
-    const cached = cache.get(workspaceRoot);
-    return cached
-      ? { files: cached.files, truncated: cached.truncated, indexing: false }
-      : { files: [], indexing: false, truncated: false };
-  });
+  const workspace = useWorkspaceEnvStore((s) => s.env);
+  const root = enabled ? workspaceRoot : null;
+  const [result, setResult] = useState<{
+    workspace: WorkspaceEnv;
+    root: string;
+    state: WorkspaceFilesState;
+  } | null>(null);
 
   useEffect(() => {
-    if (!workspaceRoot) {
-      setState({ files: [], indexing: false, truncated: false });
+    if (!root) {
+      setResult(null);
       return;
     }
 
-    const cached = cache.get(workspaceRoot);
-    if (cached) {
-      setState({
-        files: cached.files,
-        truncated: cached.truncated,
-        indexing: false,
-      });
-      if (isFresh(cached)) return;
-    }
-
-    if (!enabled) return;
-
     let cancelled = false;
-    setState((s) => ({ ...s, indexing: true }));
-    fetchFiles(workspaceRoot)
-      .then((entry) => {
-        if (cancelled) return;
-        setState({
-          files: entry.files,
-          truncated: entry.truncated,
-          indexing: false,
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setState((s) => ({ ...s, indexing: false }));
-      });
-
+    const finish = (index: FileIndex) => {
+      if (cancelled) return;
+      setResult({ workspace, root, state: { ...index, indexing: false } });
+    };
+    void loadWorkspaceFiles(root, workspace).then(finish, () => finish(EMPTY));
     return () => {
       cancelled = true;
     };
-  }, [workspaceRoot, enabled]);
+  }, [root, workspace]);
 
-  return state;
+  if (!root) return EMPTY;
+  // Never display a previous project's matches while switching roots or WSL.
+  if (result?.root !== root || result.workspace !== workspace) return LOADING;
+  return result.state;
 }

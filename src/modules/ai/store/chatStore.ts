@@ -180,13 +180,14 @@ export const chats = new Map<string, Chat<UIMessage>>();
 export function touchChat(id: string, c: Chat<UIMessage>) {
   if (chats.has(id)) chats.delete(id);
   chats.set(id, c);
-  while (chats.size > CHATS_LRU_CAP) {
-    const oldest = chats.keys().next().value;
-    if (!oldest || oldest === id) break;
-    if (useChatStore.getState().activeSessionId === oldest) break;
+  if (chats.size <= CHATS_LRU_CAP) return;
+  const active = useChatStore.getState().activeSessionId;
+  for (const oldest of chats.keys()) {
+    if (oldest === active || oldest === id) continue;
     flushPersistEntry(oldest);
     void chats.get(oldest)?.stop();
     chats.delete(oldest);
+    if (chats.size <= CHATS_LRU_CAP) break;
   }
 }
 // Initial messages for a session, populated at hydration time and consumed

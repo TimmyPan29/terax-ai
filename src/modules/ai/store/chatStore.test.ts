@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatStore } from "@/modules/ai/store/chatStore";
+import { chats, touchChat, useChatStore } from "@/modules/ai/store/chatStore";
 
 vi.mock("@/modules/ai/lib/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/modules/ai/lib/sessions")>()),
@@ -99,4 +99,30 @@ describe("new AI chat", () => {
     expect(useChatStore.getState().sessions).toHaveLength(3);
     expect(useChatStore.getState().focusSignal).toBe(2);
   });
+});
+
+it("keeps the active chat without allowing the cache to grow past eight", () => {
+  useChatStore.setState({ activeSessionId: "0" });
+  const entries = Array.from({ length: 12 }, () => ({ stop: vi.fn() }));
+  try {
+    entries.forEach((chat, i) => {
+      touchChat(String(i), chat as unknown as Parameters<typeof touchChat>[1]);
+    });
+    expect([...chats.keys()]).toEqual([
+      "0",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+    ]);
+    expect(entries[0].stop).not.toHaveBeenCalled();
+    expect(entries[1].stop).toHaveBeenCalledOnce();
+    expect(entries[11].stop).not.toHaveBeenCalled();
+  } finally {
+    chats.clear();
+    useChatStore.setState({ activeSessionId: null });
+  }
 });
