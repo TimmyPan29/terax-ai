@@ -1,12 +1,13 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::thread;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::sinks::UTF8;
 use grep_searcher::{BinaryDetection, SearcherBuilder};
-use ignore::{WalkBuilder, WalkState};
+use ignore::WalkBuilder;
 use serde::Serialize;
 
 use super::to_canon;
@@ -15,6 +16,8 @@ use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 const FILE_SIZE_CAP: u64 = 5 * 1024 * 1024;
 const DEFAULT_MAX_RESULTS: usize = 200;
 const HARD_MAX_RESULTS: usize = 2000;
+const MAX_SEARCH_WORKERS: usize = 4;
+const PATH_BATCH: usize = 8;
 
 #[derive(Serialize)]
 pub struct GrepHit {
@@ -65,6 +68,13 @@ fn search_tree(
     cap: usize,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> GrepResponse {
+    let hits = Mutex::new(Vec::new());
+    let scanned = AtomicUsize::new(0);
+    let truncated = AtomicBool::new(false);
+    let stopped = || truncated.load(Ordering::Relaxed) || cancel();
+
+    // A single iterator avoids a work queue that can grow to the width of a
+    // large directory. Hold the lock only to claim the next few file paths.
     let walker = WalkBuilder::new(root_path)
         .hidden(true)
         .git_ignore(true)
@@ -73,94 +83,88 @@ fn search_tree(
         .ignore(true)
         .parents(true)
         .follow_links(false)
-        .build_parallel();
-
-    let hits: Arc<Mutex<Vec<GrepHit>>> = Arc::new(Mutex::new(Vec::new()));
-    let scanned = Arc::new(AtomicUsize::new(0));
-    let truncated = Arc::new(AtomicBool::new(false));
-
-    walker.run(|| {
+        .build()
+        .take_while(|_| !stopped())
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|t| t.is_file()))
+        .map(|entry| entry.into_path());
+    let paths = Mutex::new(walker);
+    let worker = || {
         let matcher = matcher.clone();
-        let globs = globs.clone();
-        let hits = hits.clone();
-        let scanned = scanned.clone();
-        let truncated = truncated.clone();
-        let root_path = root_path.to_path_buf();
-        let root_display = root_display.to_string();
-        let workspace = workspace.clone();
-
         let mut searcher = SearcherBuilder::new()
             .binary_detection(BinaryDetection::quit(b'\x00'))
             .line_number(true)
             .build();
-
-        Box::new(move |dent_res| {
-            if truncated.load(Ordering::Relaxed) || cancel() {
-                return WalkState::Quit;
+        let mut batch = Vec::with_capacity(PATH_BATCH);
+        while !stopped() {
+            batch.extend(paths.lock().unwrap().by_ref().take(PATH_BATCH));
+            if batch.is_empty() {
+                break;
             }
-            let dent = match dent_res {
-                Ok(d) => d,
-                Err(_) => return WalkState::Continue,
-            };
-            if !dent.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                return WalkState::Continue;
-            }
-            let path = dent.path();
-            let rel = match path.strip_prefix(&root_path) {
-                Ok(r) => to_canon(r),
-                Err(_) => return WalkState::Continue,
-            };
-            if let Some(set) = globs.as_ref() {
-                if !set.is_match(&rel) {
-                    return WalkState::Continue;
+            for path in batch.drain(..) {
+                if stopped() {
+                    return;
                 }
-            }
-            if let Ok(meta) = std::fs::metadata(path) {
-                if meta.len() > FILE_SIZE_CAP {
-                    return WalkState::Continue;
+                let Ok(relative) = path.strip_prefix(root_path) else {
+                    continue;
+                };
+                let mut rel = None;
+                if let Some(set) = globs {
+                    let name = to_canon(relative);
+                    if !set.is_match(&name) {
+                        continue;
+                    }
+                    rel = Some(name);
                 }
+                if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > FILE_SIZE_CAP) {
+                    continue;
+                }
+
+                scanned.fetch_add(1, Ordering::Relaxed);
+                let mut abs = None;
+                let _ = searcher.search_path(
+                    &matcher,
+                    &path,
+                    UTF8(|line_num, text| {
+                        if stopped() {
+                            return Ok(false);
+                        }
+                        let path = abs.get_or_insert_with(|| {
+                            display_path(&path, root_path, root_display, workspace)
+                        });
+                        let rel = rel.get_or_insert_with(|| to_canon(relative));
+                        let mut guard = hits.lock().unwrap();
+                        if guard.len() >= cap {
+                            truncated.store(true, Ordering::Relaxed);
+                            return Ok(false);
+                        }
+                        guard.push(GrepHit {
+                            path: path.clone(),
+                            rel: rel.clone(),
+                            line: line_num,
+                            text: text.trim_end_matches('\n').to_string(),
+                        });
+                        Ok(true)
+                    }),
+                );
             }
+        }
+    };
 
-            scanned.fetch_add(1, Ordering::Relaxed);
-
-            let mut abs = None;
-            let _ = searcher.search_path(
-                &matcher,
-                path,
-                UTF8(|line_num, text| {
-                    if cancel() || truncated.load(Ordering::Relaxed) {
-                        return Ok(false);
-                    }
-                    let path = abs.get_or_insert_with(|| {
-                        display_path(path, &root_path, &root_display, &workspace)
-                    });
-                    let mut guard = hits.lock().unwrap();
-                    if guard.len() >= cap {
-                        truncated.store(true, Ordering::Relaxed);
-                        return Ok(false);
-                    }
-                    guard.push(GrepHit {
-                        path: path.clone(),
-                        rel: rel.clone(),
-                        line: line_num,
-                        text: text.trim_end_matches('\n').to_string(),
-                    });
-                    Ok(true)
-                }),
-            );
-
-            WalkState::Continue
-        })
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_SEARCH_WORKERS);
+    thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(worker);
+        }
+        worker();
     });
 
-    let final_hits = Arc::try_unwrap(hits)
-        .map(|m| m.into_inner().unwrap())
-        .unwrap_or_default();
-
     GrepResponse {
-        hits: final_hits,
-        truncated: truncated.load(Ordering::Relaxed),
-        files_scanned: scanned.load(Ordering::Relaxed),
+        hits: hits.into_inner().unwrap(),
+        truncated: truncated.into_inner(),
+        files_scanned: scanned.into_inner(),
     }
 }
 
@@ -335,6 +339,48 @@ mod tests {
     fn escape_literal_escapes_regex_meta() {
         assert_eq!(escape_literal("a.b(c)"), "a\\.b\\(c\\)");
         assert_eq!(escape_literal("plain text"), "plain text");
+    }
+
+    #[test]
+    fn batches_visit_each_file_once_and_truncate_only_on_an_extra_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = PATH_BATCH * MAX_SEARCH_WORKERS * 2 + 3;
+        for i in 0..count {
+            std::fs::write(dir.path().join(format!("{i}.txt")), "match\n").unwrap();
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        let search =
+            |cap| fs_grep("match".into(), root.clone(), None, None, Some(cap), None).unwrap();
+        let all = search(count);
+        assert_eq!(all.files_scanned, count);
+        assert_eq!(all.hits.len(), count);
+        assert!(!all.truncated);
+        let names: std::collections::HashSet<_> = all.hits.iter().map(|h| &h.rel).collect();
+        assert_eq!(names.len(), count);
+
+        let limited = search(count - 1);
+        assert_eq!(limited.hits.len(), count - 1);
+        assert!(limited.truncated);
+    }
+
+    #[test]
+    fn cancelling_during_a_search_stops_pending_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = PATH_BATCH * MAX_SEARCH_WORKERS * 4;
+        for i in 0..count {
+            std::fs::write(dir.path().join(format!("{i}.txt")), "match\n").unwrap();
+        }
+        let checks = AtomicUsize::new(0);
+        let result = fs_grep_interactive(
+            &|| checks.fetch_add(1, Ordering::Relaxed) >= count / 2,
+            "match".into(),
+            dir.path().to_string_lossy().into_owned(),
+            Some(count),
+            None,
+        )
+        .unwrap();
+        assert!(result.files_scanned > 0 && result.files_scanned < count);
+        assert!(!result.truncated);
     }
 
     #[test]
