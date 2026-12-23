@@ -356,7 +356,7 @@ export default function App() {
   const isEditorTab = activeTab?.kind === "editor";
   const isGitHistoryTab = activeTab?.kind === "git-history";
 
-  useEditorFileSync({ tabs, tabsRef, editorRefs });
+  useEditorFileSync({ tabs, tabsRef, editorRefs, workspace: workspaceEnv });
   useThemeFileEditing({ tabsRef, openFileTab });
 
   const { explorerRoot, inheritedCwdForNewTab } = useWorkspaceCwd(

@@ -5,12 +5,14 @@ import {
   watchRemove,
 } from "@/modules/explorer/lib/watch";
 import type { Tab } from "@/modules/tabs";
+import type { WorkspaceEnv } from "@/modules/workspace";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type RefObject, useEffect, useRef } from "react";
 import type { EditorPaneHandle } from "./EditorPane";
 
 type Params = {
   tabs: Tab[];
+  workspace: WorkspaceEnv;
   tabsRef: RefObject<Tab[]>;
   editorRefs: RefObject<Map<number, EditorPaneHandle>>;
 };
@@ -20,7 +22,12 @@ type Params = {
  * diffs, external writes, and fs-watch events, and maintains the watch set for
  * the directories of open editor files.
  */
-export function useEditorFileSync({ tabs, tabsRef, editorRefs }: Params) {
+export function useEditorFileSync({
+  tabs,
+  tabsRef,
+  editorRefs,
+  workspace,
+}: Params) {
   // When an AI diff is approved (write_file applied to disk), reload any
   // open editor tabs for that path so the user sees the new content. We
   // track which approvalIds we've already handled to fire the reload only
@@ -63,16 +70,24 @@ export function useEditorFileSync({ tabs, tabsRef, editorRefs }: Params) {
   }, [tabsRef, editorRefs]);
 
   const editorWatchRef = useRef<Set<string>>(new Set());
+  useEffect(
+    () => () => {
+      watchRemove([...editorWatchRef.current], workspace);
+      editorWatchRef.current.clear();
+    },
+    [workspace],
+  );
   useEffect(() => {
     const want = new Set<string>();
-    for (const t of tabs) if (t.kind === "editor") want.add(parentDir(t.path));
+    for (const t of tabs)
+      if (t.kind === "editor" && !t.cold) want.add(parentDir(t.path));
     const prev = editorWatchRef.current;
     const toAdd = [...want].filter((d) => !prev.has(d));
     const toRemove = [...prev].filter((d) => !want.has(d));
-    watchAdd(toAdd);
-    watchRemove(toRemove);
+    watchAdd(toAdd, workspace);
+    watchRemove(toRemove, workspace);
     editorWatchRef.current = want;
-  }, [tabs]);
+  }, [tabs, workspace]);
 
   useEffect(() => {
     let alive = true;

@@ -18,6 +18,7 @@ import {
   excludeNestedSources,
   type FsMoveResult,
 } from "./batchMove";
+import { missingDirectories, visibleDirectories } from "./treePaths";
 import { listenFsChanged, watchAdd, watchRemove } from "./watch";
 
 export type DirEntry = {
@@ -101,9 +102,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const workspace = useWorkspaceEnvStore((s) => s.env);
   const workspaceKey = workspaceScopeKey(workspace);
   const showHidden = usePreferencesStore((s) => s.showHidden);
-  const showHiddenRef = useRef(showHidden);
   const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
-  const gitDecorationsRef = useRef(gitDecorations);
+  const listingPrefs = useRef({ showHidden, gitDecorations });
   const [nodes, setNodes] = useState<TreeState>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(
@@ -118,7 +118,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const scopeKey = `${workspaceKey}\u0000${rootPath ?? ""}`;
   const scopeKeyRef = useRef(scopeKey);
   const scopeGenerationRef = useRef(0);
-  const requestsRef = useRef(new Map<string, number>());
+  const requestsRef = useRef(new Map<string, symbol>());
   const conflictPromptsRef = useRef<Map<string | number, () => void>>(
     new Map(),
   );
@@ -151,14 +151,6 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   );
 
   useEffect(() => {
-    showHiddenRef.current = showHidden;
-  }, [showHidden]);
-
-  useEffect(() => {
-    gitDecorationsRef.current = gitDecorations;
-  }, [gitDecorations]);
-
-  useEffect(() => {
     expandedRef.current = expanded;
   }, [expanded]);
 
@@ -166,91 +158,99 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     nodesRef.current = nodes;
   }, [nodes]);
 
-  const addWatch = useCallback((path: string) => {
-    if (watchedRef.current.has(path)) return;
-    watchedRef.current.add(path);
-    watchAdd([path]);
-  }, []);
-
-  const removeWatch = useCallback((path: string) => {
-    if (!watchedRef.current.delete(path)) return;
-    watchRemove([path]);
-  }, []);
-
-  const fetchChildren = useCallback(async (path: string) => {
-    const generation = scopeGenerationRef.current;
-    const request = (requestsRef.current.get(path) ?? 0) + 1;
-    requestsRef.current.set(path, request);
-    const isCurrent = () =>
-      generation === scopeGenerationRef.current &&
-      requestsRef.current.get(path) === request;
-    if (nodesRef.current[path]?.status !== "loaded") {
-      setNodes((s) => ({ ...s, [path]: { status: "loading" } }));
-    }
-    try {
-      const entries = await invoke<DirEntry[]>("fs_read_dir", {
-        includeMetadata: false,
-        path,
-        showHidden: showHiddenRef.current,
-        gitDecorations: gitDecorationsRef.current,
-        workspace: currentWorkspaceEnv(),
-      });
-
-      if (!isCurrent()) return;
-
-      const prev = nodesRef.current[path];
-      if (prev?.status === "loaded" && sameDirListing(prev.entries, entries)) {
-        return;
+  const fetchChildren = useCallback(
+    async (path: string) => {
+      if (!watchedRef.current.has(path)) return;
+      const generation = scopeGenerationRef.current;
+      const request = Symbol();
+      requestsRef.current.set(path, request);
+      const isCurrent = () =>
+        generation === scopeGenerationRef.current &&
+        requestsRef.current.get(path) === request;
+      if (nodesRef.current[path]?.status !== "loaded") {
+        setNodes((s) => ({ ...s, [path]: { status: "loading" } }));
       }
-
-      const liveDirs = new Set(
-        entries
-          .filter((e) => e.kind === "dir")
-          .map((e) => joinPath(path, e.name)),
-      );
-      const removedRoots: string[] = [];
-      for (const key of Object.keys(nodesRef.current)) {
-        if (dirname(key) === path && !liveDirs.has(key)) removedRoots.push(key);
-      }
-      const dead = new Set<string>();
-      if (removedRoots.length > 0) {
-        const candidates = new Set<string>([
-          ...Object.keys(nodesRef.current),
-          ...expandedRef.current,
-          ...watchedRef.current,
-        ]);
-        for (const k of candidates) {
-          if (removedRoots.some((r) => isUnder(k, r))) dead.add(k);
-        }
-      }
-
-      setNodes((s) => {
-        const next: TreeState = {};
-        for (const [k, v] of Object.entries(s)) if (!dead.has(k)) next[k] = v;
-        next[path] = { status: "loaded", entries };
-        return next;
-      });
-
-      if (dead.size > 0) {
-        setExpanded((c) => {
-          let changed = false;
-          const n = new Set(c);
-          for (const d of dead) if (n.delete(d)) changed = true;
-          return changed ? n : c;
+      try {
+        const entries = await invoke<DirEntry[]>("fs_read_dir", {
+          includeMetadata: false,
+          path,
+          ...listingPrefs.current,
+          workspace,
         });
-        const toUnwatch: string[] = [];
-        for (const d of dead)
-          if (watchedRef.current.delete(d)) toUnwatch.push(d);
-        watchRemove(toUnwatch);
+
+        if (!isCurrent()) return;
+
+        const prev = nodesRef.current[path];
+        if (
+          prev?.status === "loaded" &&
+          sameDirListing(prev.entries, entries)
+        ) {
+          return;
+        }
+
+        const dead = missingDirectories(
+          path,
+          entries,
+          watchedRef.current,
+          expandedRef.current,
+        );
+        setNodes((s) => {
+          const next = { ...s };
+          for (const key of dead) delete next[key];
+          next[path] = { status: "loaded", entries };
+          return next;
+        });
+
+        if (dead.size > 0) {
+          setExpanded((c) => {
+            let changed = false;
+            const n = new Set(c);
+            for (const d of dead) if (n.delete(d)) changed = true;
+            return changed ? n : c;
+          });
+          const toUnwatch: string[] = [];
+          for (const d of dead) {
+            requestsRef.current.delete(d);
+            if (watchedRef.current.delete(d)) toUnwatch.push(d);
+          }
+          watchRemove(toUnwatch, workspace);
+        }
+      } catch (e) {
+        if (!isCurrent()) return;
+        setNodes((s) => ({
+          ...s,
+          [path]: { status: "error", message: String(e) },
+        }));
+      } finally {
+        if (isCurrent()) requestsRef.current.delete(path);
       }
-    } catch (e) {
-      if (!isCurrent()) return;
-      setNodes((s) => ({
-        ...s,
-        [path]: { status: "error", message: String(e) },
-      }));
-    }
-  }, []);
+    },
+    [workspace],
+  );
+
+  const activate = useCallback(
+    (path: string, paths: ReadonlySet<string>) => {
+      const added = visibleDirectories(path, paths).filter(
+        (p) => !watchedRef.current.has(p),
+      );
+      for (const p of added) watchedRef.current.add(p);
+      watchAdd(added, workspace);
+      for (const p of added) void fetchChildren(p);
+    },
+    [workspace, fetchChildren],
+  );
+
+  // Include in-flight listings so a late response cannot restore old prefs.
+  useEffect(() => {
+    const prev = listingPrefs.current;
+    if (
+      prev.showHidden === showHidden &&
+      prev.gitDecorations === gitDecorations
+    )
+      return;
+    listingPrefs.current = { showHidden, gitDecorations };
+    for (const path of watchedRef.current) void fetchChildren(path);
+  }, [showHidden, gitDecorations, fetchChildren]);
 
   // Root change → restore the cached expansion for this root, re-scope watches,
   // and persist the outgoing root's expansion on the way out.
@@ -265,8 +265,8 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     setPendingCreate(null);
     setRenaming(null);
 
-    const restored = recallExpansion(rootPath);
-    setExpanded(new Set(restored));
+    const restored = new Set(recallExpansion(scopeKey));
+    setExpanded(restored);
     setNodes({});
     // Sync the ref synchronously: nodesRef only updates after the next render,
     // so without this a fast (cached) fetchChildren below would read the stale
@@ -275,20 +275,15 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     // changes rapidly (e.g. switching folders in quick succession).
     nodesRef.current = {};
 
-    const toWatch = [rootPath, ...restored];
-    void fetchChildren(rootPath);
-    for (const d of restored) void fetchChildren(d);
-    for (const p of toWatch) watchedRef.current.add(p);
-    watchAdd(toWatch);
+    activate(rootPath, restored);
 
     return () => {
-      rememberExpansion(rootPath, expandedRef.current);
-      if (watchedRef.current.size > 0) {
-        watchRemove([...watchedRef.current]);
-        watchedRef.current.clear();
-      }
+      rememberExpansion(scopeKey, expandedRef.current);
+      watchRemove([...watchedRef.current], workspace);
+      watchedRef.current.clear();
+      requestsRef.current.clear();
     };
-  }, [rootPath, workspaceKey, fetchChildren]);
+  }, [rootPath, scopeKey, workspace, activate]);
 
   useEffect(() => {
     let alive = true;
@@ -312,54 +307,39 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     };
   }, [fetchChildren]);
 
-  useEffect(() => {
-    if (!rootPath) return;
-    const loadedPaths = Object.entries(nodes)
-      .filter(([path, state]) =>
-        state.status === "loaded" && isUnder(path, rootPath),
-      )
-      .map(([path]) => path);
-    for (const path of loadedPaths) void fetchChildren(path);
-    // Re-list loaded directories when visibility or git-decoration prefs change.
-    // `nodes` is intentionally omitted so ordinary tree edits don't refetch
-    // every expanded directory.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showHidden, gitDecorations, rootPath, fetchChildren]);
-
-  const toggle = useCallback(
-    (path: string) => {
-      if (expandedRef.current.has(path)) {
-        setExpanded((curr) => {
-          const next = new Set(curr);
-          next.delete(path);
-          return next;
-        });
-        removeWatch(path);
-      } else {
-        setExpanded((curr) => {
-          const next = new Set(curr);
-          next.add(path);
-          return next;
-        });
-        addWatch(path);
-        void fetchChildren(path);
-      }
-    },
-    [fetchChildren, addWatch, removeWatch],
-  );
-
   const expand = useCallback(
     (path: string) => {
       if (expandedRef.current.has(path)) return;
+      setExpanded((curr) => new Set(curr).add(path));
+      activate(path, expandedRef.current);
+    },
+    [activate],
+  );
+
+  const toggle = useCallback(
+    (path: string) => {
+      if (!expandedRef.current.has(path)) {
+        expand(path);
+        return;
+      }
       setExpanded((curr) => {
         const next = new Set(curr);
-        next.add(path);
+        next.delete(path);
         return next;
       });
-      addWatch(path);
-      void fetchChildren(path);
+      const removed = [...watchedRef.current].filter((p) => isUnder(p, path));
+      for (const p of removed) {
+        watchedRef.current.delete(p);
+        requestsRef.current.delete(p);
+      }
+      watchRemove(removed, workspace);
+      setNodes((curr) => {
+        const next = { ...curr };
+        for (const p of removed) delete next[p];
+        return next;
+      });
     },
-    [fetchChildren, addWatch],
+    [expand, workspace],
   );
 
   const refresh = useCallback(
@@ -376,21 +356,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       setRenaming(null);
       setPendingCreate({ parentPath, kind });
       // Ensure the parent is expanded so the input row is visible.
-      if (rootPath && parentPath !== rootPath) {
-        setExpanded((curr) => {
-          if (curr.has(parentPath)) return curr;
-          const next = new Set(curr);
-          next.add(parentPath);
-          return next;
-        });
-        addWatch(parentPath);
-      }
-      setNodes((curr) => {
-        if (!curr[parentPath]) void fetchChildren(parentPath);
-        return curr;
-      });
+      if (rootPath && parentPath !== rootPath) expand(parentPath);
     },
-    [rootPath, fetchChildren, addWatch],
+    [rootPath, expand],
   );
 
   const cancelCreate = useCallback(() => setPendingCreate(null), []);
