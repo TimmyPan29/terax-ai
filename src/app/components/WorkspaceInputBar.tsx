@@ -1,6 +1,6 @@
 import { homeRelativePath } from "@/lib/homeRelativePath";
 import { cn } from "@/lib/utils";
-import { AiInputBarConnect } from "@/modules/ai";
+import { AiInputBarConnect, useChatStore } from "@/modules/ai";
 import { Chip } from "@/modules/ai/components/Chip";
 import { ChipsRow } from "@/modules/ai/components/ChipsRow";
 import { useComposer } from "@/modules/ai/lib/composer";
@@ -53,7 +53,9 @@ export function WorkspaceInputBar({
   onConnect,
 }: Props) {
   const c = useComposer();
-  const { os, shell } = useSystemInfo();
+  const open = isBlockTab || (keysLoaded && panelOpen);
+  const showTerminalInfo = open && isTerminalTab && (hasComposer || isBlockTab);
+  const { os, shell } = useSystemInfo(showTerminalInfo);
 
   const controller = useBlockController(isBlockTab ? activeLeafId : null);
   const blockMode = controller?.blockMode ?? "prompt";
@@ -67,20 +69,23 @@ export function WorkspaceInputBar({
     }
     prevBlockMode.current = blockMode;
   }, [blockMode]);
-  const branch = useGitBranch(isTerminalTab ? cwd : null, promptNonce);
+  const branch = useGitBranch(showTerminalInfo ? cwd : null, promptNonce);
 
   const showToggle = isBlockTab && hasComposer;
   const [mode, setMode] = useState<"shell" | "ai">("shell");
   const effectiveMode = !isBlockTab ? "ai" : hasComposer ? mode : "shell";
 
-  const mounted = keysLoaded || isBlockTab;
-  const open = isBlockTab || (keysLoaded && panelOpen);
-
   const [aiLoaded, setAiLoaded] = useState(false);
   useEffect(() => {
-    if (open && effectiveMode === "ai") setAiLoaded(true);
-  }, [open, effectiveMode]);
-  const renderAi = hasComposer && aiLoaded;
+    if (!open || effectiveMode !== "ai") return;
+    setAiLoaded(true);
+    // Block-mode terminals can open the composer without the chat window.
+    if (hasComposer && !useChatStore.getState().chatStarted) {
+      useChatStore.setState({ chatStarted: true });
+    }
+  }, [open, effectiveMode, hasComposer]);
+  const renderAi =
+    hasComposer && (aiLoaded || (open && effectiveMode === "ai"));
 
   const switchMode = (next: "shell" | "ai") => {
     setMode(next);
@@ -112,7 +117,7 @@ export function WorkspaceInputBar({
     };
   }, [showToggle]);
 
-  if (!mounted) return null;
+  if (!keysLoaded && !isBlockTab) return null;
 
   const terminalChips = isTerminalTab ? (
     <>
@@ -136,7 +141,7 @@ export function WorkspaceInputBar({
   ) : null;
 
   const content =
-    !hasComposer && !isBlockTab ? (
+    !open && !aiLoaded ? null : !hasComposer && !isBlockTab ? (
       <AiInputBarConnect onAdd={onConnect} />
     ) : (
       <div className="shrink-0 border-t border-border/60 bg-foreground/[0.02] px-3 py-2">

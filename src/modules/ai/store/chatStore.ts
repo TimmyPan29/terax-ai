@@ -147,7 +147,7 @@ type StoreState = {
   sessionsHydrated: boolean;
   sessions: SessionMeta[];
   activeSessionId: string | null;
-  hydrateSessions: () => Promise<void>;
+  hydrateSessions: (fresh?: boolean) => Promise<void>;
   newSession: () => string;
   newChat: () => void;
   switchSession: (id: string) => void;
@@ -219,6 +219,19 @@ export function flushPersist(id?: string): void {
   }
   for (const key of Array.from(pendingPersist.keys())) flushPersistEntry(key);
 }
+
+function emptySession(): SessionMeta {
+  const now = Date.now();
+  return {
+    id: newSessionId(),
+    title: "New chat",
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+// First-open and the new-chat shortcut can race while the disk store loads.
+let initialLoad: { promise: Promise<void>; fresh: boolean } | null = null;
 
 export const useChatStore = create<StoreState>((set, get) => ({
   live: NOOP_LIVE,
@@ -313,41 +326,38 @@ export const useChatStore = create<StoreState>((set, get) => ({
   sessions: [],
   activeSessionId: null,
 
-  hydrateSessions: async () => {
-    if (get().sessionsHydrated) return;
-    const { sessions } = await loadAll();
-
-    // Reuse the most recent untitled "New chat" session if one exists from
-    // the previous run — no point stacking empty placeholder sessions every
-    // launch. Otherwise prepend a fresh one.
-    const reusable = sessions[0]?.title === "New chat" ? sessions[0] : null;
-    let nextSessions: SessionMeta[];
-    let freshId: string;
-    if (reusable) {
-      nextSessions = sessions;
-      freshId = reusable.id;
-    } else {
-      freshId = newSessionId();
-      const fresh: SessionMeta = {
-        id: freshId,
-        title: "New chat",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      nextSessions = [fresh, ...sessions];
-      void saveSessionsList(nextSessions);
+  hydrateSessions: (fresh = false) => {
+    if (get().sessionsHydrated) return Promise.resolve();
+    if (initialLoad) {
+      initialLoad.fresh ||= fresh;
+      return initialLoad.promise;
     }
-    void saveActiveId(freshId);
-
-    set({
-      sessions: nextSessions,
-      activeSessionId: freshId,
-      sessionsHydrated: true,
-    });
+    const promise = loadAll()
+      .then(({ sessions }) => {
+        // Reuse the latest placeholder on ordinary open. An explicit new chat
+        // always gets its own id, even when the previous session was untitled.
+        const reuse = !initialLoad?.fresh && sessions[0]?.title === "New chat";
+        const session = reuse ? sessions[0] : emptySession();
+        const next = reuse ? sessions : [session, ...sessions];
+        if (!reuse) void saveSessionsList(next);
+        void saveActiveId(session.id);
+        set({
+          sessions: next,
+          activeSessionId: session.id,
+          sessionsHydrated: true,
+        });
+      })
+      .catch((error) => console.error("Failed to load chat history", error))
+      .finally(() => {
+        initialLoad = null;
+      });
+    initialLoad = { promise, fresh };
+    return promise;
   },
 
   newChat: () => {
-    get().newSession();
+    if (get().sessionsHydrated) get().newSession();
+    else void get().hydrateSessions(true);
     set((s) => ({
       panelOpen: true,
       chatStarted: true,
@@ -359,13 +369,8 @@ export const useChatStore = create<StoreState>((set, get) => ({
   },
 
   newSession: () => {
-    const id = newSessionId();
-    const meta: SessionMeta = {
-      id,
-      title: "New chat",
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
+    const meta = emptySession();
+    const id = meta.id;
     const next = [meta, ...get().sessions];
     set({ sessions: next, activeSessionId: id, agentMeta: IDLE_META });
     void saveSessionsList(next);
@@ -413,12 +418,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
     }
 
     if (remaining.length === 0) {
-      const fresh: SessionMeta = {
-        id: newSessionId(),
-        title: "New chat",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
+      const fresh = emptySession();
       set({ sessions: [fresh], activeSessionId: fresh.id });
       void saveSessionsList([fresh]);
       void saveActiveId(fresh.id);

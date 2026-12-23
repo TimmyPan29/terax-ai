@@ -1,14 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { loadAll, saveSessionsList } from "@/modules/ai/lib/sessions";
 import { chats, touchChat, useChatStore } from "@/modules/ai/store/chatStore";
 
 vi.mock("@/modules/ai/lib/sessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/modules/ai/lib/sessions")>()),
+  deleteSessionData: vi.fn(),
+  loadAll: vi.fn(),
   saveSessionsList: vi.fn(),
   saveActiveId: vi.fn(),
 }));
 
+vi.mock("@/modules/ai/lib/todos", () => ({ deleteTodos: vi.fn() }));
+
 beforeEach(() => {
+  vi.clearAllMocks();
   useChatStore.setState({
+    sessionsHydrated: true,
+    sessions: [],
+    activeSessionId: null,
     panelOpen: false,
     chatStarted: false,
     mini: { open: false },
@@ -125,4 +134,71 @@ it("keeps the active chat without allowing the cache to grow past eight", () => 
     chats.clear();
     useChatStore.setState({ activeSessionId: null });
   }
+});
+
+describe("on-demand chat history", () => {
+  const prior = { id: "saved", title: "New chat", createdAt: 1, updatedAt: 2 };
+
+  beforeEach(() => {
+    useChatStore.setState({ sessionsHydrated: false });
+    vi.mocked(loadAll).mockResolvedValue({
+      sessions: [prior],
+      activeId: prior.id,
+    });
+  });
+
+  it("shares reads and reuses an existing placeholder on ordinary open", async () => {
+    const { hydrateSessions } = useChatStore.getState();
+    await Promise.all([hydrateSessions(), hydrateSessions()]);
+    await hydrateSessions();
+    expect(loadAll).toHaveBeenCalledOnce();
+    expect(useChatStore.getState().activeSessionId).toBe(prior.id);
+    expect(saveSessionsList).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "preserves history on an explicit first new chat (already loading %s)",
+    async (loading) => {
+      const { hydrateSessions, newChat } = useChatStore.getState();
+      if (loading) void hydrateSessions();
+      newChat();
+      expect(saveSessionsList).not.toHaveBeenCalled();
+      await hydrateSessions();
+      expect(loadAll).toHaveBeenCalledOnce();
+      const { sessions, activeSessionId } = useChatStore.getState();
+      expect(activeSessionId).not.toBe(prior.id);
+      expect(sessions).toEqual([
+        expect.objectContaining({ id: activeSessionId }),
+        prior,
+      ]);
+      expect(saveSessionsList).toHaveBeenCalledExactlyOnceWith(sessions);
+    },
+  );
+
+  it("selects and persists a replacement when the last chat is deleted", async () => {
+    const { hydrateSessions, deleteSession } = useChatStore.getState();
+    await hydrateSessions();
+    deleteSession(prior.id);
+    const { sessions, activeSessionId } = useChatStore.getState();
+    expect(activeSessionId).not.toBe(prior.id);
+    expect(sessions).toEqual([
+      expect.objectContaining({ id: activeSessionId }),
+    ]);
+    expect(saveSessionsList).toHaveBeenCalledExactlyOnceWith(sessions);
+  });
+
+  it("does not overwrite unreadable history and retries", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      vi.mocked(loadAll).mockRejectedValueOnce(new Error("unavailable"));
+      const { hydrateSessions } = useChatStore.getState();
+      await hydrateSessions(true);
+      expect(useChatStore.getState().sessionsHydrated).toBe(false);
+      expect(saveSessionsList).not.toHaveBeenCalled();
+      await hydrateSessions();
+      expect(useChatStore.getState().activeSessionId).toBe(prior.id);
+    } finally {
+      log.mockRestore();
+    }
+  });
 });

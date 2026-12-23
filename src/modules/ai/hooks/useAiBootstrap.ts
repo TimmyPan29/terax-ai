@@ -14,7 +14,7 @@ import { useSnippetsStore } from "../store/snippetsStore";
 /**
  * Startup wiring for the AI subsystem: loads provider keys (and keeps them in
  * sync), hydrates the preference store and mirrors the default model, hydrates
- * chat/agents/snippets stores, and fires any pending review for the active
+ * chat/agents/snippets stores on first use, and fires pending reviews for the active
  * session. Returns the two derived flags the shell needs.
  */
 export function useAiBootstrap(): {
@@ -27,6 +27,7 @@ export function useAiBootstrap(): {
   const setSelectedModelId = useChatStore((s) => s.setSelectedModelId);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
   const hydrateSessions = useChatStore((s) => s.hydrateSessions);
+  const chatStarted = useChatStore((s) => s.chatStarted);
 
   useEffect(() => {
     if (activeSessionId) firePendingReviewForSession(activeSessionId);
@@ -95,10 +96,11 @@ export function useAiBootstrap(): {
   }, [prefsHydrated, prefDefaultModel, setSelectedModelId]);
 
   useEffect(() => {
+    if (!chatStarted || !hasComposer) return;
     void hydrateSessions();
     void useAgentsStore.getState().hydrate();
     void useSnippetsStore.getState().hydrate();
-  }, [hydrateSessions]);
+  }, [chatStarted, hasComposer, hydrateSessions]);
 
   return { hasComposer, keysLoaded };
 }

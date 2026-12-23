@@ -22,9 +22,10 @@ function detectShell(): Promise<string | null> {
 
 export type SystemInfo = { os: string | null; shell: string | null };
 
-export function useSystemInfo(): SystemInfo {
+export function useSystemInfo(enabled: boolean): SystemInfo {
   const [shell, setShell] = useState<string | null>(null);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     detectShell().then((s) => {
       if (alive) setShell(s);
@@ -32,6 +33,6 @@ export function useSystemInfo(): SystemInfo {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [enabled]);
   return { os: OS_LABEL, shell };
 }
