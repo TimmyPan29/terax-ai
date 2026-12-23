@@ -37,9 +37,8 @@ type Props = {
 const LAYER = "absolute inset-0";
 
 /**
- * Stacks every tab-kind surface absolutely on top of each other and toggles
- * visibility off the active tab, so panes keep their mounted state (terminal
- * buffers, editor scroll, ...) when switching tabs.
+ * Keep live panes mounted across tab switches. Even rendering an empty
+ * lazy stack would download its entire feature on terminal-only startup.
  *
  * Layers sit flush inside the workspace pane; only the terminal layer is inset,
  * because the terminal draws glyphs right up to its container edge.
@@ -93,71 +92,77 @@ export function WorkspaceSurface({
           onFocusLeaf={onFocusLeaf}
         />
       </div>
-      <div
-        className={cn(LAYER, !isEditorTab && "invisible pointer-events-none")}
-        aria-hidden={!isEditorTab}
-      >
-        <EditorStack
-          tabs={tabs}
-          activeId={activeId}
-          registerHandle={registerEditorHandle}
-          onDirtyChange={onEditorDirtyChange}
-          onCloseTab={onEditorCloseTab}
-          onSetMarkdownView={onSetMarkdownView}
-        />
-      </div>
-      <div
-        className={cn(LAYER, !isPreviewTab && "invisible pointer-events-none")}
-        aria-hidden={!isPreviewTab}
-      >
-        <PreviewStack
-          tabs={tabs}
-          activeId={activeId}
-          registerHandle={registerPreviewHandle}
-          onUrlChange={onPreviewUrlChange}
-        />
-      </div>
-      <div
-        className={cn(LAYER, !isMarkdownTab && "invisible pointer-events-none")}
-        aria-hidden={!isMarkdownTab}
-      >
-        <MarkdownStack
-          tabs={tabs}
-          activeId={activeId}
-          onSetMarkdownView={onSetMarkdownView}
-        />
-      </div>
-      <div
-        className={cn(LAYER, !isAiDiffTab && "invisible pointer-events-none")}
-        aria-hidden={!isAiDiffTab}
-      >
-        <AiDiffStack
-          tabs={tabs}
-          activeId={activeId}
-          onAccept={onAiDiffAccept}
-          onReject={onAiDiffReject}
-        />
-      </div>
-      <div
-        className={cn(LAYER, !isGitDiffTab && "invisible pointer-events-none")}
-        aria-hidden={!isGitDiffTab}
-      >
-        <GitDiffStack tabs={tabs} activeId={activeId} />
-      </div>
-      <div
-        className={cn(
-          LAYER,
-          !isGitHistoryTab && "invisible pointer-events-none",
-        )}
-        aria-hidden={!isGitHistoryTab}
-      >
-        <GitHistoryStack
-          tabs={tabs}
-          activeId={activeId}
-          onOpenCommitFile={onOpenCommitFile}
-          onSearchHandle={onGitHistorySearchHandle}
-        />
-      </div>
+      {tabs.some((t) => t.kind === "editor" && !t.cold) && (
+        <div
+          className={cn(LAYER, !isEditorTab && "invisible pointer-events-none")}
+          aria-hidden={!isEditorTab}
+        >
+          <EditorStack
+            tabs={tabs}
+            activeId={activeId}
+            registerHandle={registerEditorHandle}
+            onDirtyChange={onEditorDirtyChange}
+            onCloseTab={onEditorCloseTab}
+            onSetMarkdownView={onSetMarkdownView}
+          />
+        </div>
+      )}
+      {tabs.some((t) => t.kind === "preview" && !t.cold) && (
+        <div
+          className={cn(
+            LAYER,
+            !isPreviewTab && "invisible pointer-events-none",
+          )}
+          aria-hidden={!isPreviewTab}
+        >
+          <PreviewStack
+            tabs={tabs}
+            activeId={activeId}
+            registerHandle={registerPreviewHandle}
+            onUrlChange={onPreviewUrlChange}
+          />
+        </div>
+      )}
+      {tabs.some((t) => t.kind === "markdown" && !t.cold) && (
+        <div
+          className={cn(
+            LAYER,
+            !isMarkdownTab && "invisible pointer-events-none",
+          )}
+          aria-hidden={!isMarkdownTab}
+        >
+          <MarkdownStack
+            tabs={tabs}
+            activeId={activeId}
+            onSetMarkdownView={onSetMarkdownView}
+          />
+        </div>
+      )}
+      {isAiDiffTab && (
+        <div className={LAYER}>
+          <AiDiffStack
+            tabs={tabs}
+            activeId={activeId}
+            onAccept={onAiDiffAccept}
+            onReject={onAiDiffReject}
+          />
+        </div>
+      )}
+      {isGitDiffTab && (
+        <div className={LAYER}>
+          <GitDiffStack tabs={tabs} activeId={activeId} />
+        </div>
+      )}
+      {isGitHistoryTab && (
+        <div className={LAYER}>
+          <GitHistoryStack
+            tabs={tabs}
+            activeId={activeId}
+            onOpenCommitFile={onOpenCommitFile}
+            onSearchHandle={onGitHistorySearchHandle}
+          />
+        </div>
+      )}
     </div>
   );
 }

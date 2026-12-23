@@ -16,6 +16,51 @@ const analyze = process.env.ANALYZE === "true";
 // `pnpm dev` from paying its transform-tracking overhead on every run.
 const inspectGraph = process.env.INSPECT === "true";
 
+function featureChunk(id: string) {
+  if (id.includes("/packages/ghostty-core/")) return "ghostty-vt";
+  if (!id.includes("node_modules")) return null;
+
+  // Each AI provider SDK in its own chunk so unused providers
+  // don't bloat the initial load (lazy-imported in agent.ts).
+  if (id.includes("@ai-sdk/anthropic")) return "ai-anthropic";
+  if (id.includes("@ai-sdk/google")) return "ai-google";
+  if (id.includes("@ai-sdk/openai-compatible"))
+    return "ai-openai-compat";
+  if (id.includes("@ai-sdk/openai")) return "ai-openai";
+  if (id.includes("@ai-sdk/cerebras")) return "ai-cerebras";
+  if (id.includes("@ai-sdk/groq")) return "ai-groq";
+  if (id.includes("@ai-sdk/xai")) return "ai-xai";
+  if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
+
+  // Keep on-demand language packs separate from CodeMirror core (#551).
+  {
+    const m = id.match(/@codemirror\/lang-([\w-]+)/);
+    if (m) return `cm-lang-${m[1]}`;
+  }
+  {
+    const m = id.match(/@codemirror\/legacy-modes\/mode\/([\w-]+)/);
+    if (m) return `cm-legacy-${m[1]}`;
+  }
+  if (id.includes("@replit/codemirror-lang-svelte"))
+    return "cm-lang-svelte";
+  if (
+    id.includes("@codemirror/") ||
+    id.includes("@uiw/codemirror") ||
+    id.includes("@replit/codemirror")
+  )
+    return "codemirror";
+  if (id.includes("/mermaid/") || id.includes("@streamdown/mermaid"))
+    return "markdown-mermaid";
+  if (id.includes("/katex/")) return "markdown-katex";
+  if (id.includes("@streamdown/math")) return null;
+  if (id.includes("/streamdown/") || id.includes("@streamdown/"))
+    return "streamdown";
+  if (id.includes("@radix-ui/") || id.includes("/radix-ui/"))
+    return "radix";
+
+  return null;
+}
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
   plugins: [
@@ -71,78 +116,17 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         ],
       },
       output: {
-        manualChunks(id: string) {
-          // Vite's __vitePreload helper is a virtual module. Left to Rollup it
-          // gets hoisted into whichever chunk it happens to land in (observed:
-          // the 480kB streamdown chunk), and since every lazy importer pulls the
-          // helper, that heavy chunk gets dragged into the eager startup graph.
-          // Pin it to the always-eager react chunk so it costs nothing extra.
-          if (id.includes("vite/preload-helper") || id.includes("/vite/dist/"))
-            return "react";
-
-          if (id.includes("/packages/ghostty-core/")) return "ghostty-vt";
-
-          if (!id.includes("node_modules")) return null;
-
-          // Ubiquitous styling utils used by `cn()` on nearly every eager
-          // component. Left unassigned, Rollup absorbs them into whichever
-          // feature chunk claims them first (observed: streamdown), dragging
-          // that heavy chunk into the eager graph. Pin them to react (eager).
-          if (
-            id.includes("/clsx/") ||
-            id.includes("/tailwind-merge/") ||
-            id.includes("/class-variance-authority/")
-          )
-            return "react";
-
-          // Each AI provider SDK in its own chunk so unused providers
-          // don't bloat the initial load (lazy-imported in agent.ts).
-          if (id.includes("@ai-sdk/anthropic")) return "ai-anthropic";
-          if (id.includes("@ai-sdk/google")) return "ai-google";
-          if (id.includes("@ai-sdk/openai-compatible"))
-            return "ai-openai-compat";
-          if (id.includes("@ai-sdk/openai")) return "ai-openai";
-          if (id.includes("@ai-sdk/cerebras")) return "ai-cerebras";
-          if (id.includes("@ai-sdk/groq")) return "ai-groq";
-          if (id.includes("@ai-sdk/xai")) return "ai-xai";
-          if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
-
-          // Lang packs and legacy modes are dynamically imported by
-          // languageResolver; give each its own named chunk so they load on
-          // demand instead of being glued into the codemirror core chunk.
-          // (bundle audit, issue #551)
-          {
-            const m = id.match(/@codemirror\/lang-([\w-]+)/);
-            if (m) return `cm-lang-${m[1]}`;
-          }
-          {
-            const m = id.match(/@codemirror\/legacy-modes\/mode\/([\w-]+)/);
-            if (m) return `cm-legacy-${m[1]}`;
-          }
-          if (id.includes("@replit/codemirror-lang-svelte"))
-            return "cm-lang-svelte";
-          if (
-            id.includes("@codemirror/") ||
-            id.includes("@uiw/codemirror") ||
-            id.includes("@replit/codemirror")
-          )
-            return "codemirror";
-          if (id.includes("/mermaid/") || id.includes("@streamdown/mermaid"))
-            return "markdown-mermaid";
-          if (id.includes("/katex/")) return "markdown-katex";
-          if (id.includes("@streamdown/math")) return null;
-          if (id.includes("/streamdown/") || id.includes("@streamdown/"))
-            return "streamdown";
-          if (
-            id.includes("/react-dom/") ||
-            id.includes("/react/") ||
-            id.includes("/scheduler/")
-          )
-            return "react";
-          if (id.includes("@radix-ui/") || id.includes("/radix-ui/"))
-            return "radix";
-
-          return null;
+        codeSplitting: {
+          groups: [
+            // Claim the shared runtime before feature groups can absorb it
+            // and force Mermaid or provider SDKs into both window entries.
+            {
+              name: "react",
+              priority: 1,
+              test: /vite\/preload-helper|\/vite\/dist\/|\/node_modules\/(react|react-dom|scheduler|clsx|tailwind-merge|class-variance-authority)\//,
+            },
+            { name: featureChunk },
+          ],
         },
       },
     },

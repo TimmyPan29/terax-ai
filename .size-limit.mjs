@@ -1,14 +1,31 @@
-[
+import { readFileSync } from "node:fs";
+
+function startupScripts(entry) {
+  const html = readFileSync(
+    new URL(`./dist/${entry}.html`, import.meta.url),
+    "utf8",
+  );
+  const paths = new Set();
+  const scripts = /<(?:script|link)\b[^>]*?\b(?:src|href)="\/(assets\/[^"]+\.m?js)"/g;
+  for (const [, file] of html.matchAll(scripts)) {
+    paths.add(`dist/${file}`);
+  }
+  if (!paths.size) throw new Error(`No startup scripts found for ${entry}`);
+  return [...paths];
+}
+
+export default [
   {
-    "name": "main window startup JS (eager modulepreload)",
-    "path": [
-      "dist/assets/main-*.js",
-      "dist/assets/react-*.js",
-      "dist/assets/radix-*.js",
-      "dist/assets/alert-dialog-*.js"
-    ],
-    "limit": "540 KB",
-    "gzip": true
+    name: "main window startup JS (entry and modulepreloads)",
+    path: startupScripts("index"),
+    limit: "540 KB",
+    gzip: true,
+  },
+  {
+    name: "settings window startup JS (entry and modulepreloads)",
+    path: startupScripts("settings"),
+    limit: "300 KB",
+    gzip: true,
   },
   {
     "name": "total client JS",
@@ -88,4 +105,4 @@
     "limit": "650 KB",
     "gzip": true
   }
-]
+];
