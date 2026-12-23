@@ -62,6 +62,14 @@ describe("session persistence", () => {
     });
   });
 
+  it("keeps historical message bodies out of startup IPC", async () => {
+    const mod = await reload();
+    store().data.set("messages:s-1", [{ role: "user", parts: [] }]);
+    await mod.loadAll();
+    expect(store().entries).not.toHaveBeenCalled();
+    expect(store().get.mock.calls).toEqual([["sessions"], ["activeId"]]);
+  });
+
   it("writes the session list and the active id under fixed keys", async () => {
     const mod = await reload();
     const metas = [{ id: "s-9", title: "X", createdAt: 0, updatedAt: 0 }];

@@ -1,5 +1,6 @@
 import type { PresenceState } from "@/lib/usePresence";
 import { lazy, Suspense } from "react";
+import { useChatStore } from "../store/chatStore";
 import type { AgentRunBridgeProps } from "./AgentRunBridge";
 import type { SelectionAskAiProps } from "./SelectionAskAi";
 
@@ -20,6 +21,8 @@ const SelectionAskAiInner = lazy(() =>
 );
 
 export function AgentRunBridge(props: AgentRunBridgeProps) {
+  const started = useChatStore((s) => s.chatStarted);
+  if (!started) return null;
   return (
     <Suspense fallback={null}>
       <AgentRunBridgeInner {...props} />

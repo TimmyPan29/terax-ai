@@ -57,38 +57,38 @@ export function useAiBootstrap(): {
   const hasComposer = hasAnyKey(apiKeys) || hasLocalModel;
 
   const prefsHydrated = usePreferencesStore((s) => s.hydrated);
+  const initPrefs = usePreferencesStore((s) => s.init);
+  const prefDefaultModel = usePreferencesStore((s) => s.defaultModelId);
   const [keysLoaded, setKeysLoaded] = useState(false);
   useEffect(() => {
-    let alive = true;
+    let revision = 0;
     const reload = () => {
+      const current = ++revision;
       void getAllKeys().then((keys) => {
-        if (!alive) return;
+        if (current !== revision) return;
         setApiKeys(keys);
         setKeysLoaded(true);
       });
-      if (!prefsHydrated) return;
-      void getAllCustomEndpointKeys(
-        usePreferencesStore.getState().customEndpoints,
-      ).then((epKeys) => {
-        if (!alive) return;
-        setCustomEndpointKeys(epKeys);
-      });
+      // Only custom endpoints depend on preferences. Load the provider keys once.
+      void initPrefs()
+        .then(async () => {
+          if (current !== revision) return;
+          const endpoints = usePreferencesStore.getState().customEndpoints;
+          const keys = await getAllCustomEndpointKeys(endpoints);
+          if (current === revision) setCustomEndpointKeys(keys);
+        })
+        .catch((error) =>
+          console.error("Failed to load endpoint preferences", error),
+        );
     };
     reload();
     const unlistenP = onKeysChanged(reload);
     return () => {
-      alive = false;
+      revision++;
       void unlistenP.then((fn) => fn());
     };
-  }, [setApiKeys, setCustomEndpointKeys, prefsHydrated]);
+  }, [initPrefs, setApiKeys, setCustomEndpointKeys]);
 
-  // Hydrate the cross-window preference store and mirror the default model
-  // into chatStore so the dropdown reflects what the user picked in Settings.
-  const initPrefs = usePreferencesStore((s) => s.init);
-  const prefDefaultModel = usePreferencesStore((s) => s.defaultModelId);
-  useEffect(() => {
-    void initPrefs();
-  }, [initPrefs]);
   useEffect(() => {
     if (!prefsHydrated) return;
     setSelectedModelId(prefDefaultModel);

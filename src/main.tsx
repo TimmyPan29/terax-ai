@@ -19,11 +19,8 @@ if (import.meta.env.DEV && import.meta.env.VITE_REACT_SCAN === "true") {
   scan({ enabled: true });
 }
 
-// Reap PTY sessions orphaned by a prior webview load before any tab spawns.
-await invoke("pty_close_all").catch(() => {});
-
-// Seed before first paint so default tab mounts at target cwd (no flicker).
-await initLaunchDir();
+// Both must finish before a new tab can spawn, but neither depends on the other.
+await Promise.all([invoke("pty_close_all").catch(() => {}), initLaunchDir()]);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <App />,

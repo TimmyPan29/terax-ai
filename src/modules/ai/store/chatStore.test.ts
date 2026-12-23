@@ -10,10 +10,24 @@ vi.mock("@/modules/ai/lib/sessions", async (importOriginal) => ({
 beforeEach(() => {
   useChatStore.setState({
     panelOpen: false,
+    chatStarted: false,
     mini: { open: false },
     focusSignal: 0,
     pendingPrefill: "previous selection",
   });
+});
+
+describe("chat runtime activation", () => {
+  it.each(["toggleAgent", "openMini", "toggleMini", "newChat"] as const)(
+    "starts on %s and keeps handling background work after close",
+    (action) => {
+      expect(useChatStore.getState().chatStarted).toBe(false);
+      useChatStore.getState()[action]();
+      expect(useChatStore.getState().chatStarted).toBe(true);
+      useChatStore.getState().closeMini();
+      expect(useChatStore.getState().chatStarted).toBe(true);
+    },
+  );
 });
 
 describe("AI agent toggle", () => {

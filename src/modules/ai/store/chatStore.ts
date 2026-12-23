@@ -117,6 +117,8 @@ type StoreState = {
   selectedModelId: string;
   setSelectedModelId: (id: string) => void;
 
+  // Once attached, the bridge must keep handling approvals with the UI closed.
+  chatStarted: boolean;
   mini: MiniState;
   openMini: () => void;
   closeMini: () => void;
@@ -243,10 +245,12 @@ export const useChatStore = create<StoreState>((set, get) => ({
     void pushRecentModel(id);
   },
 
+  chatStarted: false,
   mini: { open: false },
-  openMini: () => set({ mini: { open: true } }),
+  openMini: () => set({ chatStarted: true, mini: { open: true } }),
   closeMini: () => set({ mini: { open: false } }),
-  toggleMini: () => set((s) => ({ mini: { open: !s.mini.open } })),
+  toggleMini: () =>
+    set((s) => ({ chatStarted: true, mini: { open: !s.mini.open } })),
 
   panelOpen: false,
   openPanel: () => set({ panelOpen: true }),
@@ -257,6 +261,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
       const open = !s.panelOpen && !s.mini.open;
       return {
         panelOpen: open,
+        chatStarted: s.chatStarted || open,
         mini: { open },
         ...(open
           ? { focusSignal: s.focusSignal + 1, pendingPrefill: null }
@@ -344,6 +349,7 @@ export const useChatStore = create<StoreState>((set, get) => ({
     get().newSession();
     set((s) => ({
       panelOpen: true,
+      chatStarted: true,
       mini: { open: true },
       focusSignal: s.focusSignal + 1,
       pendingPrefill: null,
